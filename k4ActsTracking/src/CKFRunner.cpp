@@ -92,6 +92,7 @@ CKFRunner::CKFRunner(const IActsGeoSvc& geo, const Config& cfg)
   if (cfg.trackSelector) {
     m_trackSelector.emplace(*cfg.trackSelector);
   }
+  m_trackHook = cfg.trackHook;
 }
 
 std::string CKFRunner::twoWaySummary() const {
@@ -305,6 +306,13 @@ void CKFRunner::findTracks(const CommonMessagingBase& msg, const ACTSTracking::M
         trackTip.reverseTrackStates(true);
       }
 
+      // Client hook (Config::trackHook), e.g. a momentum constraint: may
+      // modify the track before the reference extrapolation below.
+      TrackFinisher finisher;
+      if (m_trackHook) {
+        finisher = m_trackHook(trackTip, magCache);
+      }
+
       // Extrapolate the (stitched or smoothed) track to the reference
       // surface (the IP perigee by default, or a beam-perpendicular plane
       // for telescope clients) so its track-level parameters (and hence
@@ -333,6 +341,10 @@ void CKFRunner::findTracks(const CommonMessagingBase& msg, const ACTSTracking::M
       // single-pass) output track, so it runs at most once per emitted
       // track regardless of two-way mode.
       m_caloAppender.addCaloState(msg, trackTip, track, magCache, caloMonitor);
+
+      if (finisher) {
+        finisher(track);
+      }
 
       {
         std::lock_guard lock{trackMutex};

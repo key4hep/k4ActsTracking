@@ -52,6 +52,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -119,6 +120,13 @@ void appendSeedTrack(edm4hep::TrackCollection& seedCollection, std::mutex& seedM
  */
 class CKFRunner {
 public:
+  /// Applied by findTracks() to a track after its conversion to edm4hep, e.g.
+  /// to append extra track states.
+  using TrackFinisher = std::function<void(edm4hep::MutableTrack&)>;
+
+  /// Per-track client customisation, see Config::trackHook.
+  using TrackHook = std::function<TrackFinisher(CKFTrackContainer::TrackProxy&, Acts::MagneticFieldProvider::Cache&)>;
+
   struct Config {
     double chi2CutOff = 15;
     std::int32_t numMeasurementsCutOff = 10;
@@ -176,6 +184,15 @@ public:
     /// Optional ACTS track selection, applied to each track after the
     /// extrapolation to the reference surface.
     std::optional<Acts::TrackSelector::Config> trackSelector{};
+
+    /// Optional per-track customisation by the client algorithm. Called once
+    /// per found track after smoothing (and two-way stitching / reordering),
+    /// before the reference-surface extrapolation: it may modify the track's
+    /// states, e.g. to set a momentum determined by an external constraint.
+    /// It may return a TrackFinisher, which is applied to the converted
+    /// edm4hep track once it has been built. Called concurrently from
+    /// findTracks(), so it must be thread-safe. Empty (the default): no hook.
+    TrackHook trackHook{};
   };
 
   /// Builds the event-independent propagators and CKF once. The event-local
@@ -242,6 +259,7 @@ private:
   std::unique_ptr<CKFPropagator> m_extrapolator;
   CaloStateAppender m_caloAppender;
   std::optional<Acts::TrackSelector> m_trackSelector;
+  TrackHook m_trackHook;
 
   // Two-way CKF counters: findTracks() is const and runs concurrently.
   mutable std::atomic<std::size_t> m_nTwoWayStitched{0};
