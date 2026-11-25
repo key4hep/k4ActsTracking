@@ -400,6 +400,30 @@ struct LayerMaterial {
 
 namespace {
 
+  /// Find the DetElement @p name anywhere in the geometry.
+  ///
+  /// @throws std::invalid_argument naming the element if it does not exist,
+  ///         e.g. in a detector variant without that subdetector
+  dd4hep::DetElement requireDetElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, const std::string& name) {
+    const auto elem = builder.findDetElementByName(name);
+    if (!elem.has_value()) {
+      throw std::invalid_argument(fmt::format("DetElement '{}' not found in the geometry", name));
+    }
+    return elem.value();
+  }
+
+  /// Find the DetElement @p name below @p parent.
+  ///
+  /// @throws std::invalid_argument naming both elements if it does not exist
+  dd4hep::DetElement requireDetElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, const dd4hep::DetElement& parent,
+                                       const std::string& name) {
+    const auto elem = builder.findDetElementByName(parent, name);
+    if (!elem.has_value()) {
+      throw std::invalid_argument(fmt::format("DetElement '{}' not found below '{}'", name, parent.name()));
+    }
+    return elem.value();
+  }
+
   /// Build an `onLayer` customizer that designates @p face of every layer
   /// volume as a material receiver, on top of whatever @p customize does.
   ///
@@ -664,12 +688,11 @@ namespace {
                                            const std::string& container, const std::string& side,
                                            const std::regex& filter, AxisDefinition axes,
                                            const Acts::ExtentEnvelope& envelope, LayerCustomizer onLayer = {}) {
-    const auto containerElem = builder.findDetElementByName(container);
-    const auto sideElem = builder.findDetElementByName(containerElem.value(), side);
+    const auto sideElem = requireDetElement(builder, requireDetElement(builder, container), side);
     builder.layers()
         .endcap()
         .setSensorAxes(std::move(axes))
-        .setContainer(sideElem.value())
+        .setContainer(sideElem)
         .setContainerName(fmt::format("{}|{}", container, side))
         .setLayerFilter(filter)
         .setEnvelope(envelope)
@@ -1440,7 +1463,7 @@ namespace IDEA_o1_v04 {
       inner->addChild(Blueprints::makeShellVertex(builder, Blueprints::IDEAVertexSpec));
       // The drift chamber sits between the silicon wrapper disks. For now it
       // is a single passive placeholder volume (its gas envelope).
-      auto driftChamber = builder.makePassiveElement(builder.findDetElementByName("DCH_v2").value());
+      auto driftChamber = builder.makePassiveElement(Blueprints::requireDetElement(builder, "DCH_v2"));
       inner->addChild(Blueprints::makeShellTracker(builder, Blueprints::IDEASiliconWrapperSpec, std::move(driftChamber),
                                                    "SiliconWrapper"));
       // The preshower barrel encloses everything above, with the preshower
