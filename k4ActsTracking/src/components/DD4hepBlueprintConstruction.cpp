@@ -687,24 +687,25 @@ namespace {
   /// @param builder   Blueprint builder driving the construction
   /// @param parent    Node to attach the endcap side to
   /// @param container Name of the DetElement that contains both sides
-  /// @param side      Name of the side DetElement inside @p container
+  /// @param sideName  Name of the side DetElement inside @p container
+  /// @param side      Side of the IP, see @c attachTowardsIP
   /// @param filter    Regex selecting the layer DetElements of this side
   /// @param axes      Sensor coordinate axes for this endcap side
   /// @param envelope  Extent envelope applied to the resulting volume
   /// @param onLayer   Optional per-layer customization, e.g. from @c designateLayers
   void addGroupedEndcapSideFromSideElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, Acts::BlueprintNode& parent,
-                                           const std::string& container, const std::string& side,
+                                           const std::string& container, const std::string& sideName, EndcapSide side,
                                            const std::regex& filter, AxisDefinition axes,
                                            const Acts::ExtentEnvelope& envelope, LayerCustomizer onLayer = {}) {
-    const auto sideElem = requireDetElement(builder, requireDetElement(builder, container), side);
+    const auto sideElem = requireDetElement(builder, requireDetElement(builder, container), sideName);
     builder.layers()
         .endcap()
         .setSensorAxes(std::move(axes))
         .setContainer(sideElem)
-        .setContainerName(fmt::format("{}|{}", container, side))
+        .setContainerName(fmt::format("{}|{}", container, sideName))
         .setLayerFilter(filter)
         .setEnvelope(envelope)
-        .setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First)
+        .setAttachmentStrategy(attachTowardsIP(side))
         .onLayer(std::move(onLayer))
         .addTo(parent);
   }
@@ -1051,13 +1052,15 @@ namespace {
     tracker->addCylinderContainer(name + "Central", AxisZ, [&](auto& central) {
       central.setAttachmentStrategy(centralNode ? Acts::VolumeAttachmentStrategy::First
                                                 : Acts::VolumeAttachmentStrategy::Gap);
-      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapNegSide, spec.endcapFilter,
-                                          spec.endcapAxes, spec.endcapEnvelope);
+      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapNegSide,
+                                          EndcapSide::Negative, spec.endcapFilter, spec.endcapAxes,
+                                          spec.endcapEnvelope);
       if (centralNode) {
         central.addChild(std::move(centralNode));
       }
-      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapPosSide, spec.endcapFilter,
-                                          spec.endcapAxes, spec.endcapEnvelope);
+      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapPosSide,
+                                          EndcapSide::Positive, spec.endcapFilter, spec.endcapAxes,
+                                          spec.endcapEnvelope);
     });
 
     tracker->addChild(makeGroupedBarrel(builder, spec.shellBarrel.container, spec.shellBarrel.filter, spec.barrelAxes,
