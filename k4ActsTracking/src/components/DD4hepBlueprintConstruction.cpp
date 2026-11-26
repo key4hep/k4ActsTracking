@@ -1034,6 +1034,12 @@ namespace {
   /// @p centralNode is placed between the two endcap sides along z. The shell
   /// barrel is then stacked radially around that z-stack.
   ///
+  /// The gaps between the endcap sides and @p centralNode are filled with gap
+  /// volumes. Extending a neighbour instead would break the symmetry: with
+  /// @c First the negative endcap side would grow towards the IP, moving the
+  /// IP-facing face of its innermost layer (its material receiver) away from
+  /// the sensors, while on the positive side @p centralNode would grow.
+  ///
   /// @param builder     The Blueprint builder that drives the construction
   /// @param spec        Configuration spec
   /// @param centralNode The node between the endcap sides, e.g. inner barrel
@@ -1050,8 +1056,7 @@ namespace {
     tracker->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
 
     tracker->addCylinderContainer(name + "Central", AxisZ, [&](auto& central) {
-      central.setAttachmentStrategy(centralNode ? Acts::VolumeAttachmentStrategy::First
-                                                : Acts::VolumeAttachmentStrategy::Gap);
+      central.setAttachmentStrategy(Acts::VolumeAttachmentStrategy::Gap);
       addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapNegSide,
                                           EndcapSide::Negative, spec.endcapFilter, spec.endcapAxes,
                                           spec.endcapEnvelope);
