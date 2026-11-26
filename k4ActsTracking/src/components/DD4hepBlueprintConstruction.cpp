@@ -1036,7 +1036,8 @@ namespace {
   /// @param builder     The Blueprint builder that drives the construction
   /// @param spec        Configuration spec
   /// @param centralNode The node between the endcap sides, e.g. inner barrel
-  ///                    layers or a drift chamber
+  ///                    layers or a drift chamber. If null, a gap volume
+  ///                    fills the space between the endcap sides.
   /// @param name        Name of the resulting container node
   ///
   /// @returns The tracker blueprint node
@@ -1048,10 +1049,13 @@ namespace {
     tracker->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
 
     tracker->addCylinderContainer(name + "Central", AxisZ, [&](auto& central) {
-      central.setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
+      central.setAttachmentStrategy(centralNode ? Acts::VolumeAttachmentStrategy::First
+                                                : Acts::VolumeAttachmentStrategy::Gap);
       addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapNegSide, spec.endcapFilter,
                                           spec.endcapAxes, spec.endcapEnvelope);
-      central.addChild(std::move(centralNode));
+      if (centralNode) {
+        central.addChild(std::move(centralNode));
+      }
       addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapPosSide, spec.endcapFilter,
                                           spec.endcapAxes, spec.endcapEnvelope);
     });
@@ -1142,6 +1146,52 @@ namespace {
     auto shell = spec.shell;
     shell.shellBarrel.filter = outermostLayer;
     return makeShellTracker(builder, shell, std::move(barrel), name);
+  }
+
+  /// Make the IDEA drift chamber (DCH_v2 in k4geo).
+  ///
+  /// For now a single passive placeholder volume (its gas envelope).
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  ///
+  /// @returns The drift chamber blueprint node
+  std::shared_ptr<BlueprintNode> makeIDEADriftChamber(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
+    return builder.makePassiveElement(requireDetElement(builder, "DCH_v2"));
+  }
+
+  /// Make the tracker built from the k4geo VertexComplete_o1_v04 and
+  /// SiliconWrapper_o1_v02 detectors: the vertex detector inside the silicon
+  /// wrapper, with the drift chamber (DCH_v2) between the silicon wrapper
+  /// disks.
+  ///
+  /// The beampipe and the IDEA preshower are not part of it. Only tested for
+  /// IDEA_o1_v04 so far. It can probably also be used for IDEA_o2_v01 and
+  /// ALLEGRO_o1_v03/_v04 (not tested), which include the same vertex, silicon
+  /// wrapper and drift chamber files; only their sizes differ, which come
+  /// from the geometry. Limitations:
+  ///  - In ALLEGRO the silicon wrapper has a single layer instead of IDEA's
+  ///    double layer; check that the barrel envelope of
+  ///    @c IDEASiliconWrapperSpec still fits.
+  ///  - ALLEGRO_o2_v01 has a straw tube tracker instead of the drift chamber.
+  ///    A builder for it does not exist yet; with @p withDriftChamber false
+  ///    the space is only filled by a gap volume.
+  ///  - The parts around it are detector specific: ALLEGRO has no preshower,
+  ///    and in IDEA_o2_v01 the solenoid sits behind the calorimeter.
+  ///
+  /// @param builder          The Blueprint builder that drives the construction
+  /// @param withDriftChamber Whether the drift chamber sits between the silicon
+  ///                         wrapper disks; otherwise a gap volume fills it
+  /// @param name             Name of the resulting container node
+  ///
+  /// @returns The tracker blueprint node
+  std::shared_ptr<CylinderContainerBlueprintNode>
+  makeVertexSiliconWrapperTracker(ActsPlugins::DD4hep::BlueprintBuilder& builder, bool withDriftChamber = true,
+                                  const std::string& name = "InnerTrackers") {
+    auto tracker = std::make_shared<CylinderContainerBlueprintNode>(name, AxisR);
+    tracker->addChild(makeShellVertex(builder, IDEAVertexSpec));
+    tracker->addChild(makeShellTracker(builder, IDEASiliconWrapperSpec,
+                                       withDriftChamber ? makeIDEADriftChamber(builder) : nullptr, "SiliconWrapper"));
+    return tracker;
   }
 
   /// Navigation policy factory for the passive calo volumes. Each calo volume
@@ -1528,17 +1578,10 @@ namespace IDEA_o1_v04 {
       // The beampipe reaches down to r = 0, so it cannot share a z-stack with
       // the preshower endcaps and stays outside the preshower shell.
       Blueprints::addCylindricalBeampipe(outer);
-      auto inner = std::make_shared<CylinderContainerBlueprintNode>("InnerTrackers", AxisR);
-      inner->addChild(Blueprints::makeShellVertex(builder, Blueprints::IDEAVertexSpec));
-      // The drift chamber sits between the silicon wrapper disks. For now it
-      // is a single passive placeholder volume (its gas envelope).
-      auto driftChamber = builder.makePassiveElement(Blueprints::requireDetElement(builder, "DCH_v2"));
-      inner->addChild(Blueprints::makeShellTracker(builder, Blueprints::IDEASiliconWrapperSpec, std::move(driftChamber),
-                                                   "SiliconWrapper"));
-      // The preshower barrel encloses everything above, with the preshower
-      // endcaps on either side of it in z.
-      outer.addChild(
-          Blueprints::makeShellTracker(builder, Blueprints::IDEAPreshowerSpec, std::move(inner), "Preshower"));
+      // The preshower barrel encloses the tracker, with the preshower endcaps
+      // on either side of it in z.
+      outer.addChild(Blueprints::makeShellTracker(builder, Blueprints::IDEAPreshowerSpec,
+                                                  Blueprints::makeVertexSiliconWrapperTracker(builder), "Preshower"));
     };
 
     // The calo faces are not usable for IDEA yet: DRcalo is a single
