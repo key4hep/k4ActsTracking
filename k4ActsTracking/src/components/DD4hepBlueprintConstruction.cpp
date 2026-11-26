@@ -1586,10 +1586,18 @@ namespace IDEA_o1_v04 {
       // The beampipe reaches down to r = 0, so it cannot share a z-stack with
       // the preshower endcaps and stays outside the preshower shell.
       Blueprints::addCylindricalBeampipe(outer);
-      // The preshower barrel encloses the tracker, with the preshower endcaps
-      // on either side of it in z.
+      // In IDEA_o1_v04 the solenoid sits between the silicon wrapper and the
+      // preshower barrel, and in z between the preshower endcaps. It is a
+      // passive volume of the size of its envelope. With First the gap below
+      // it goes to the tracker, so that its inner face stays at the coil.
+      auto trackersAndSolenoid = std::make_shared<CylinderContainerBlueprintNode>("TrackersAndSolenoid", AxisR);
+      trackersAndSolenoid->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
+      trackersAndSolenoid->addChild(Blueprints::makeVertexSiliconWrapperTracker(builder));
+      trackersAndSolenoid->addChild(builder.makePassiveElement(Blueprints::requireDetElement(builder, "Solenoid")));
+      // The preshower barrel encloses the tracker and the solenoid, with the
+      // preshower endcaps on either side of them in z.
       outer.addChild(Blueprints::makeShellTracker(builder, Blueprints::IDEAPreshowerSpec,
-                                                  Blueprints::makeVertexSiliconWrapperTracker(builder), "Preshower"));
+                                                  std::move(trackersAndSolenoid), "Preshower"));
     };
 
     // The calo faces are not usable for IDEA yet: DRcalo is a single
