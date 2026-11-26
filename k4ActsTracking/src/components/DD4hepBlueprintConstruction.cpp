@@ -47,8 +47,10 @@
 #include <TGeoTube.h>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <regex>
@@ -244,20 +246,26 @@ struct ShellTrackerSpec {
 /// A shell tracker whose central node is made of barrel layers
 struct ShellVertexSpec {
   std::vector<BarrelPart> centralBarrel; ///< Barrel layers that end in z before the first disk
-  ShellTrackerSpec shell;                ///< Shell barrel and endcaps; its barrelAxes apply to all barrel layers
+  /// Shell barrel and endcaps; its barrelAxes apply to all barrel layers. Only
+  /// the outermost layer of @c shell.shellBarrel becomes the shell, i.e. the
+  /// one with the highest layer number (capture group 1 of its filter); the
+  /// other layers of that container join the central barrel.
+  ShellTrackerSpec shell;
 };
 
 /// The IDEA/ALLEGRO vertex detector (VertexComplete_o1_v04 in k4geo). Its
 /// barrel is split into VertexInnerBarrel (r < 40 mm) and VertexOuterBarrel,
-/// whose first layer still ends before the first disk (|z| < 155 mm) while
-/// the second one overlaps it in z at r = 316 mm. The disk layers are named
-/// the same on both sides, so the sides are told apart by their DetElement.
+/// whose outermost layer overlaps the first disk in z (layer_4_1 at r = 316 mm
+/// in IDEA_o1_v04) while the others end before it. The layer numbers of
+/// VertexOuterBarrel continue those of VertexInnerBarrel and thus depend on
+/// the number of inner layers, so they are taken from the geometry. The disk
+/// layers are named the same on both sides, so the sides are told apart by
+/// their DetElement.
 const auto IDEAVertexSpec = ShellVertexSpec{
-    .centralBarrel = {{"VertexInnerBarrel", std::regex{"layer_\\d+_\\d+"}},
-                      {"VertexOuterBarrel", std::regex{"layer_3_1"}}},
+    .centralBarrel = {{"VertexInnerBarrel", std::regex{"layer_\\d+_\\d+"}}},
     .shell =
         {
-            .shellBarrel = {"VertexOuterBarrel", std::regex{"layer_4_1"}},
+            .shellBarrel = {"VertexOuterBarrel", std::regex{"layer_(\\d+)_\\d+"}},
             .barrelAxes = "XYZ",
             .endcapContainer = "VertexDisks",
             .endcapPosSide = "side1",
@@ -1053,11 +1061,62 @@ namespace {
     return tracker;
   }
 
+  /// Split the layer DetElements selected by @p part into the outermost layer
+  /// and the others.
+  ///
+  /// The outermost layer is the one with the highest layer number, read from
+  /// capture group 1 of @p part.filter. Several layer DetElements may share
+  /// that number (e.g. the two sides of a layer), they all count as outermost.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  /// @param part    The container and the layer filter with the layer number
+  ///                as capture group 1
+  ///
+  /// @returns Filters matching exactly the layers below the highest number
+  ///          (std::nullopt if there are none) and those with the highest number
+  ///
+  /// @throws std::invalid_argument if no layer matches the filter
+  std::pair<std::optional<std::regex>, std::regex> splitOutermostLayer(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                                       const BarrelPart& part) {
+    std::map<int, std::vector<std::string>> namesByNumber;
+    for (const auto& layer :
+         builder.findDetElementByNamePattern(requireDetElement(builder, part.container), part.filter)) {
+      const std::string name = layer.name();
+      std::smatch match;
+      std::regex_match(name, match, part.filter);
+      namesByNumber[std::stoi(match[1].str())].push_back(name);
+    }
+    if (namesByNumber.empty()) {
+      throw std::invalid_argument(fmt::format("No layer DetElement in '{}' matches the layer filter", part.container));
+    }
+    // A filter matching exactly the given layer names
+    const auto exactly = [](std::vector<std::string> names) {
+      const std::regex special{R"([.^$|()\[\]{}*+?\\])"};
+      for (auto& name : names) {
+        name = std::regex_replace(name, special, R"(\$&)");
+      }
+      return std::regex{fmt::format("{}", fmt::join(names, "|"))};
+    };
+    const auto& outermost = std::prev(namesByNumber.end())->second;
+    std::vector<std::string> others;
+    for (auto it = namesByNumber.begin(); it != std::prev(namesByNumber.end()); ++it) {
+      others.insert(others.end(), it->second.begin(), it->second.end());
+    }
+    return {others.empty() ? std::nullopt : std::optional{exactly(others)}, exactly(outermost)};
+  }
+
   /// Make a vertex detector whose outermost barrel layer encloses the disks.
   ///
   /// The central barrel layers, possibly taken from several DetElements, are
   /// stacked along r and placed between the two endcap sides along z (see
-  /// @c makeShellTracker).
+  /// @c makeShellTracker). The shell is the outermost layer of
+  /// @c spec.shell.shellBarrel, its other layers join the central barrel (see
+  /// @c splitOutermostLayer).
+  ///
+  /// This assumes that only the outermost layer (highest layer number) lies
+  /// radially outside the disks, and that all other barrel layers end in z
+  /// before the first disk. Otherwise the volumes overlap and the build fails;
+  /// such a geometry would need a split by radius instead of by layer number.
   ///
   /// @param builder The Blueprint builder that drives the construction
   /// @param spec    Configuration spec
@@ -1067,12 +1126,22 @@ namespace {
   std::shared_ptr<CylinderContainerBlueprintNode> makeShellVertex(ActsPlugins::DD4hep::BlueprintBuilder& builder,
                                                                   const ShellVertexSpec& spec,
                                                                   const std::string& name = "Vertex") {
+    const auto& shellPart = spec.shell.shellBarrel;
+    const auto [innerLayers, outermostLayer] = splitOutermostLayer(builder, shellPart);
+
     auto barrel = std::make_shared<CylinderContainerBlueprintNode>(name + "CentralBarrel", AxisR);
     barrel->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
     for (const auto& part : spec.centralBarrel) {
       barrel->addChild(makeGroupedBarrel(builder, part.container, part.filter, spec.shell.barrelAxes, kBarrelEnvelope));
     }
-    return makeShellTracker(builder, spec.shell, std::move(barrel), name);
+    if (innerLayers.has_value()) {
+      barrel->addChild(
+          makeGroupedBarrel(builder, shellPart.container, *innerLayers, spec.shell.barrelAxes, kBarrelEnvelope));
+    }
+
+    auto shell = spec.shell;
+    shell.shellBarrel.filter = outermostLayer;
+    return makeShellTracker(builder, shell, std::move(barrel), name);
   }
 
   /// Navigation policy factory for the passive calo volumes. Each calo volume
