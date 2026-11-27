@@ -227,6 +227,16 @@ struct BarrelPart {
   std::regex filter;     ///< The layer pattern to filter the barrel layers
 };
 
+/// A passive DetElement (e.g. a support structure) that becomes a volume of its
+/// own, see @c makePassivePart
+struct PassivePart {
+  std::string container; ///< Name of the DetElement containing it
+  std::string name;      ///< Name of the passive DetElement
+  /// Envelope applied to the volume; negative values cut it, e.g. where the
+  /// element reaches into a neighbouring volume
+  Acts::ExtentEnvelope envelope = Acts::ExtentEnvelope::Zero();
+};
+
 /// A simple struct to hold configuration to build a tracker whose outermost
 /// barrel reaches the endcaps in z, but sits radially outside of them, so
 /// that it has to enclose the endcaps (and whatever sits between them) as a
@@ -246,6 +256,9 @@ struct ShellTrackerSpec {
 /// A shell tracker whose central node is made of barrel layers
 struct ShellVertexSpec {
   std::vector<BarrelPart> centralBarrel; ///< Barrel layers that end in z before the first disk
+  /// Passive elements stacked radially with the central barrel layers, e.g.
+  /// support tubes; like those they have to end in z before the first disk
+  std::vector<PassivePart> centralBarrelPassives = {};
   /// Shell barrel and endcaps; its barrelAxes apply to all barrel layers. Only
   /// the outermost layer of @c shell.shellBarrel becomes the shell, i.e. the
   /// one with the highest layer number (capture group 1 of its filter); the
@@ -260,9 +273,16 @@ struct ShellVertexSpec {
 /// VertexOuterBarrel continue those of VertexInnerBarrel and thus depend on
 /// the number of inner layers, so they are taken from the geometry. The disk
 /// layers are named the same on both sides, so the sides are told apart by
-/// their DetElement.
+/// their DetElement. The carbon fibre support tube around the inner barrel
+/// (VertexInnerBarrel_tube, r = 50 mm) is 278 mm long and thus reaches into the
+/// first disk (sensors from |z| = 267 mm); its volume is cut 13 mm short at
+/// both ends so that it ends before the disk volume. The disk supports get no
+/// volume of their own: two of them sit inside the disk layers, the third
+/// directly behind the first disk.
 const auto IDEAVertexSpec = ShellVertexSpec{
     .centralBarrel = {{"VertexInnerBarrel", std::regex{"layer_\\d+_\\d+"}}},
+    .centralBarrelPassives = {{"VertexInnerBarrel_tube", "layer_0_1",
+                               Acts::ExtentEnvelope{}.set(AxisZ, {-13_mm, -13_mm})}},
     .shell =
         {
             .shellBarrel = {"VertexOuterBarrel", std::regex{"layer_(\\d+)_\\d+"}},
@@ -430,6 +450,18 @@ namespace {
       throw std::invalid_argument(fmt::format("DetElement '{}' not found below '{}'", name, parent.name()));
     }
     return elem.value();
+  }
+
+  /// Make the passive volume of @p part, see @c PassivePart.
+  ///
+  /// @param builder Blueprint builder driving the construction
+  /// @param part    The passive DetElement and the envelope of its volume
+  ///
+  /// @returns The node of the passive volume, named "<container>|<name>"
+  std::shared_ptr<Acts::StaticBlueprintNode> makePassivePart(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                             const PassivePart& part) {
+    return builder.makePassiveElement(requireDetElement(builder, requireDetElement(builder, part.container), part.name),
+                                      fmt::format("{}|{}", part.container, part.name), part.envelope);
   }
 
   /// Build an `onLayer` customizer that designates @p face of every layer
@@ -1123,7 +1155,8 @@ namespace {
   /// stacked along r and placed between the two endcap sides along z (see
   /// @c makeShellTracker). The shell is the outermost layer of
   /// @c spec.shell.shellBarrel, its other layers join the central barrel (see
-  /// @c splitOutermostLayer).
+  /// @c splitOutermostLayer), and so do the passive volumes of
+  /// @c spec.centralBarrelPassives.
   ///
   /// This assumes that only the outermost layer (highest layer number) lies
   /// radially outside the disks, and that all other barrel layers end in z
@@ -1149,6 +1182,10 @@ namespace {
     if (innerLayers.has_value()) {
       barrel->addChild(
           makeGroupedBarrel(builder, shellPart.container, *innerLayers, spec.shell.barrelAxes, kBarrelEnvelope));
+    }
+    // The stack sorts its children by radius
+    for (const auto& passive : spec.centralBarrelPassives) {
+      barrel->addChild(makePassivePart(builder, passive));
     }
 
     auto shell = spec.shell;
