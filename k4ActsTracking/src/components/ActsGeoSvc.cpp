@@ -44,6 +44,7 @@
 #include <Acts/Material/IMaterialDecorator.hpp>
 #include <Acts/Material/ProtoSurfaceMaterial.hpp>
 #include <Acts/Material/TrackingGeometryMaterial.hpp>
+#include <Acts/Surfaces/CylinderSurface.hpp>
 #include <Acts/Surfaces/DiscSurface.hpp>
 #include <Acts/Surfaces/PlaneSurface.hpp>
 #include <Acts/Surfaces/RectangleBounds.hpp>
@@ -434,6 +435,14 @@ void ActsGeoSvc::buildCaloFaceSurfaces() {
       dd4hepDet->detectors(DetType::CALORIMETER | DetType::ELECTROMAGNETIC | DetType::BARREL, DetType::FORWARD);
   const auto ecalEndcap = dd4hepDet->detectors(DetType::CALORIMETER | DetType::ELECTROMAGNETIC | DetType::ENDCAP, 0);
 
+  // A calorimeter with barrel and endcap in a single DetElement (the IDEA
+  // dual-readout calorimeter, FiberDualReadoutCalo_o1_v01 in k4geo) is found by
+  // both searches. Its driver fills extent[] with its own layout instead of the
+  // DDRec one: {barrel rmin, barrel rmax, endcap zmin, endcap zmax, endcap rmin,
+  // endcap rmax}.
+  const bool combinedCalo =
+      !ecalBarrel.empty() && !ecalEndcap.empty() && ecalBarrel.front().ptr() == ecalEndcap.front().ptr();
+
   // --- Pass 1: extract the barrel and endcap dimensions --------------------
   // Surfaces are created in pass 2, after a corner-gap correction that needs
   // both the barrel half-length and the endcap inner-face z.
@@ -457,10 +466,15 @@ void ActsGeoSvc::buildCaloFaceSurfaces() {
     nSides = caloData->inner_symmetry > 0 ? caloData->inner_symmetry : 0;
     // For a BarrelLayout the calorimeter is centred on z = 0 and extent[] is
     // {rmin, rmax, zmin=0, zmax=half_length}, so the half-length is extent[3].
-    apothem = caloData->extent[0] * lengthScale;        // perpendicular distance to inner face
-    barrelHalfZRaw = caloData->extent[3] * lengthScale; // barrel half-length
-    phi0 = caloData->inner_phi0;                        // azimuth of first inner-face normal
-    if (nSides < 3) {
+    // A combined calorimeter's barrel reaches up to the endcap, extent[2].
+    apothem = caloData->extent[0] * lengthScale;                           // perpendicular distance to inner face
+    barrelHalfZRaw = caloData->extent[combinedCalo ? 2 : 3] * lengthScale; // barrel half-length
+    phi0 = caloData->inner_phi0;                                           // azimuth of first inner-face normal
+    if (nSides == 0) {
+      // No polygon (inner_symmetry 0): a round barrel, whose face is a cylinder
+      barrelCircumradius = apothem;
+      haveBarrel = true;
+    } else if (nSides < 3) {
       warning() << fmt::format("ECAL barrel has unusable inner_symmetry={}; skipping barrel faces.",
                                caloData->inner_symmetry)
                 << endmsg;
@@ -485,12 +499,16 @@ void ActsGeoSvc::buildCaloFaceSurfaces() {
                  "skipping endcap calo-face surfaces."
               << endmsg;
   } else {
-    rMin = caloData->extent[0] * lengthScale;
-    rMax = caloData->extent[1] * lengthScale;
+    // A combined calorimeter's endcap face reaches from its inner radius
+    // extent[4] out to the barrel face (the corner check below closes it).
+    rMin = caloData->extent[combinedCalo ? 4 : 0] * lengthScale;
+    rMax = combinedCalo ? 0.0 : caloData->extent[1] * lengthScale;
     zEndcap = caloData->extent[2] * lengthScale; // inner-face z (zmin)
     // Guarantee the disc reaches at least the barrel corner radius so there is
     // no gap at the barrel/endcap junction.
-    if (barrelCircumradius > rMax) {
+    if (combinedCalo) {
+      rMax = barrelCircumradius;
+    } else if (barrelCircumradius > rMax) {
       warning() << fmt::format("ECAL endcap rMax ({:.1f} mm) is smaller than the barrel circumradius ({:.1f} mm); "
                                "extending the endcap disc to close the hermeticity gap.",
                                rMax / UC::mm, barrelCircumradius / UC::mm)
@@ -519,7 +537,16 @@ void ActsGeoSvc::buildCaloFaceSurfaces() {
   }
 
   // --- Pass 2: build the surfaces ------------------------------------------
-  if (haveBarrel) {
+  if (haveBarrel && nSides == 0) {
+    m_caloFaceSurfaces.barrelFaces.push_back(
+        Acts::Surface::makeShared<Acts::CylinderSurface>(Acts::Transform3::Identity(), apothem, barrelHalfZ));
+    m_caloFaceSurfaces.barrelRMin = apothem;
+    m_caloFaceSurfaces.barrelRMax = apothem;
+    m_caloFaceSurfaces.barrelHalfZ = barrelHalfZ;
+    info() << fmt::format("Built ECAL barrel calo face: cylinder r={:.1f} mm, halfZ={:.1f} mm", apothem / UC::mm,
+                          barrelHalfZ / UC::mm)
+           << endmsg;
+  } else if (haveBarrel) {
     const double dPhi = 2 * std::numbers::pi / nSides;
     m_caloFaceSurfaces.barrelFaces.reserve(nSides);
     for (int i = 0; i < nSides; ++i) {
