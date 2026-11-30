@@ -160,25 +160,6 @@ private:
       "by location would silently see only the barrel one. Ignored unless ExtrapolateToCalo is set."};
   ///@}
 
-  /// @name Deprecated telescope options
-  /// Telescope tracking moved to TelescopeCKFTrackingAlg. These properties are
-  /// only kept so that existing configurations reach the explicit error in
-  /// initialize() instead of failing on an unknown property; they will be
-  /// removed in the next release.
-  ///@{
-  Gaudi::Property<std::string> m_seedingMode{
-      this, "SeedingMode", "Cylindrical",
-      "Deprecated, only \"Cylindrical\" is supported. Use TelescopeCKFTrackingAlg for telescope geometries."};
-  Gaudi::Property<float> m_telescope_layerZTolerance{
-      this, "Telescope_LayerZTolerance", 20.0, "Deprecated, ignored. Use TelescopeCKFTrackingAlg.LayerZTolerance."};
-  Gaudi::Property<float> m_telescope_collinearityCut{
-      this, "Telescope_CollinearityCut", 2.0, "Deprecated, ignored. Use TelescopeCKFTrackingAlg.CollinearityCut."};
-  Gaudi::Property<float> m_telescope_nominalMomentum{
-      this, "Telescope_NominalMomentum", 5.0, "Deprecated, ignored. Use TelescopeCKFTrackingAlg.NominalMomentum."};
-  Gaudi::Property<float> m_telescope_referenceZ{this, "Telescope_ReferenceZ", 0.0,
-                                                "Deprecated, ignored. Use TelescopeCKFTrackingAlg.ReferenceZ."};
-  ///@}
-
   /// @name Seed-finding configuration
   ///@{
   Gaudi::Property<float> m_seedFinding_rMax{this, "SeedFinding_RMax", 150, "Maximum radius of hits to consider."};
@@ -465,18 +446,6 @@ StatusCode CKFTrackingAlg::initialize() {
 
   m_seedSelector =
       k4ActsTracking::CellIDSelector(m_actsGeoSvc->cellIDEncodingString(), m_seedingSensorsCellIDs.value());
-
-  if (m_seedingMode.value() == "Telescope") {
-    error() << "SeedingMode=\"Telescope\" is no longer supported by CKFTrackingAlg: telescope tracking moved to "
-               "TelescopeCKFTrackingAlg, which takes the same inputs and outputs. Its options drop the Telescope_ "
-               "prefix (e.g. Telescope_ReferenceZ -> ReferenceZ)."
-            << endmsg;
-    return StatusCode::FAILURE;
-  }
-  if (m_seedingMode.value() != "Cylindrical") {
-    error() << "Unknown SeedingMode '" << m_seedingMode.value() << "'; only \"Cylindrical\" is supported." << endmsg;
-    return StatusCode::FAILURE;
-  }
 
   std::vector<std::string> selections;
   for (const auto& [selection, resolution] : m_hitTimeResolutions.value()) {
