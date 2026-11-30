@@ -116,10 +116,6 @@ void appendSeedTrack(edm4hep::TrackCollection& seedCollection, std::mutex& seedM
  * track containers; the shared propagators/CKF are read-only, and writes to
  * the output collection are serialised by the caller's mutex. Non-copyable and
  * non-movable (it holds the propagators by unique_ptr).
- *
- * The implementation lives in CKFRunner.cpp, compiled once into the
- * k4ActsTracking library, so the CKF is not instantiated again in every
- * algorithm that uses it.
  */
 class CKFRunner {
 public:
@@ -194,7 +190,7 @@ public:
   /// PerigeeSurface at the origin unless Config::referenceSurface overrides it
   /// (e.g. a plane perpendicular to the beam for a telescope geometry).
   CKFRunner(const IActsGeoSvc& geo, const Config& cfg);
-  ~CKFRunner();
+  ~CKFRunner() = default;
 
   CKFRunner(const CKFRunner&) = delete;
   CKFRunner(CKFRunner&&) = delete;
