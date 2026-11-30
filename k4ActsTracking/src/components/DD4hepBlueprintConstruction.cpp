@@ -230,7 +230,7 @@ struct BarrelPart {
 /// A passive DetElement (e.g. a support structure) that becomes a volume of its
 /// own, see @c makePassivePart
 struct PassivePart {
-  std::string container; ///< Name of the DetElement containing it
+  std::string container; ///< Name of the DetElement containing it, empty for a top-level DetElement
   std::string name;      ///< Name of the passive DetElement
   /// Envelope applied to the volume; negative values cut it, e.g. where the
   /// element reaches into a neighbouring volume
@@ -254,6 +254,9 @@ struct ShellTrackerSpec {
   /// Passive elements stacked radially with the shell barrel layers, e.g.
   /// support tubes between or support rings inside the barrel layers
   std::vector<PassivePart> shellBarrelPassives = {};
+  /// Passive elements stacked along z with the endcap sides and the central
+  /// node, e.g. end plates outside the outermost endcap layers
+  std::vector<PassivePart> centralPassives = {};
 };
 
 /// A shell tracker whose central node is made of barrel layers
@@ -467,9 +470,13 @@ namespace {
   /// @param builder Blueprint builder driving the construction
   /// @param part    The passive DetElement and the envelope of its volume
   ///
-  /// @returns The node of the passive volume, named "<container>|<name>"
+  /// @returns The node of the passive volume, named "<container>|<name>", or
+  ///          "<name>" for a top-level DetElement
   std::shared_ptr<Acts::StaticBlueprintNode> makePassivePart(ActsPlugins::DD4hep::BlueprintBuilder& builder,
                                                              const PassivePart& part) {
+    if (part.container.empty()) {
+      return builder.makePassiveElement(requireDetElement(builder, part.name), part.name, part.envelope);
+    }
     return builder.makePassiveElement(requireDetElement(builder, requireDetElement(builder, part.container), part.name),
                                       fmt::format("{}|{}", part.container, part.name), part.envelope);
   }
@@ -1073,7 +1080,8 @@ namespace {
 
   /// Make a tracker whose outermost barrel encloses the endcaps.
   ///
-  /// @p centralNode is placed between the two endcap sides along z. The shell
+  /// @p centralNode is placed between the two endcap sides along z, together
+  /// with the passive volumes of @c spec.centralPassives. The shell
   /// barrel, together with the passive volumes of @c spec.shellBarrelPassives,
   /// is then stacked radially around that z-stack.
   ///
@@ -1109,6 +1117,10 @@ namespace {
       addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapPosSide,
                                           EndcapSide::Positive, spec.endcapFilter, spec.endcapAxes,
                                           spec.endcapEnvelope);
+      // The stack sorts its children along z
+      for (const auto& passive : spec.centralPassives) {
+        central.addChild(makePassivePart(builder, passive));
+      }
     });
 
     auto barrel = makeGroupedBarrel(builder, spec.shellBarrel.container, spec.shellBarrel.filter, spec.barrelAxes,
@@ -1242,15 +1254,21 @@ namespace {
   /// @param builder          The Blueprint builder that drives the construction
   /// @param withDriftChamber Whether the drift chamber sits between the silicon
   ///                         wrapper disks; otherwise a gap volume fills it
+  /// @param centralPassives  Detector specific passive elements next to the
+  ///                         silicon wrapper disks along z, e.g. the IDEA lead
+  ///                         end plates, see @c ShellTrackerSpec::centralPassives
   /// @param name             Name of the resulting container node
   ///
   /// @returns The tracker blueprint node
   std::shared_ptr<CylinderContainerBlueprintNode>
   makeVertexSiliconWrapperTracker(ActsPlugins::DD4hep::BlueprintBuilder& builder, bool withDriftChamber = true,
+                                  const std::vector<PassivePart>& centralPassives = {},
                                   const std::string& name = "InnerTrackers") {
     auto tracker = std::make_shared<CylinderContainerBlueprintNode>(name, AxisR);
     tracker->addChild(makeShellVertex(builder, IDEAVertexSpec));
-    tracker->addChild(makeShellTracker(builder, IDEASiliconWrapperSpec,
+    auto siliconWrapper = IDEASiliconWrapperSpec;
+    siliconWrapper.centralPassives = centralPassives;
+    tracker->addChild(makeShellTracker(builder, siliconWrapper,
                                        withDriftChamber ? makeIDEADriftChamber(builder) : nullptr, "SiliconWrapper"));
     return tracker;
   }
@@ -1645,7 +1663,10 @@ namespace IDEA_o1_v04 {
       // it goes to the tracker, so that its inner face stays at the coil.
       auto trackersAndSolenoid = std::make_shared<CylinderContainerBlueprintNode>("TrackersAndSolenoid", AxisR);
       trackersAndSolenoid->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
-      trackersAndSolenoid->addChild(Blueprints::makeVertexSiliconWrapperTracker(builder));
+      // The lead end plates (EndPlateAbsorber_o1_v01, |z| = 2350-2354 mm,
+      // r = 380-2030 mm) sit behind the outer silicon wrapper disks.
+      trackersAndSolenoid->addChild(Blueprints::makeVertexSiliconWrapperTracker(
+          builder, true, {{"", "EndPlateAbsorber_negative"}, {"", "EndPlateAbsorber_positive"}}));
       trackersAndSolenoid->addChild(builder.makePassiveElement(Blueprints::requireDetElement(builder, "Solenoid")));
       // The preshower barrel encloses the tracker and the solenoid, with the
       // preshower endcaps on either side of them in z.
