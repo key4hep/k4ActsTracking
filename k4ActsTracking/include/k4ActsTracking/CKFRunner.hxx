@@ -130,6 +130,27 @@ void appendSeedTrack(edm4hep::TrackCollection& seedCollection, std::mutex& seedM
   seedTrack.addToTrackStates(seedTrackState);
 }
 
+/// A triplet seed track not yet written out: its seed track state and hits.
+struct PendingSeedTrack {
+  edm4hep::TrackState state;
+  std::array<edm4hep::TrackerHit, 3> hits;
+};
+
+/**
+ * @brief Append @p seedTracks to @p seedCollection, leaving out those flagged in
+ * @p seedSkipped (parallel to @p seedTracks; empty = write all), i.e. the seeds
+ * seed deduplication skipped.
+ */
+inline void appendSeedTracks(edm4hep::TrackCollection& seedCollection, std::mutex& seedMutex,
+                             const std::vector<PendingSeedTrack>& seedTracks, const std::vector<char>& seedSkipped) {
+  for (std::size_t i = 0; i < seedTracks.size(); ++i) {
+    if (i < seedSkipped.size() && seedSkipped[i]) {
+      continue;
+    }
+    appendSeedTrack(seedCollection, seedMutex, seedTracks[i].state, seedTracks[i].hits);
+  }
+}
+
 /**
  * @brief Anchor of the two-way CKF: the first (stem) state of @p track.
  *
@@ -340,14 +361,20 @@ public:
   /// @param seedMeasurements Optional measurement indices of each seed, parallel
   ///        to @p paramseeds. Needed for Config::seedDeduplication, which then
   ///        acts across the seeds of this call.
+  /// @param seedSkipped Optional output, parallel to @p paramseeds: 1 for each
+  ///        seed skipped by seed deduplication, else 0.
   template <class Alg>
   void findTracks(const Alg& alg, const ACTSTracking::MeasurementContainer& measurements,
                   const ACTSTracking::SourceLinkContainer& sourceLinks, const ACTSTracking::HitContainer& hits,
                   const std::vector<Acts::BoundTrackParameters>& paramseeds,
                   Acts::MagneticFieldProvider::Cache& magCache, edm4hep::TrackCollection& trackCollection,
                   std::mutex& trackMutex, const CaloExtrapMonitor* caloMonitor = nullptr,
-                  const std::vector<SeedMeasurements>* seedMeasurements = nullptr) const {
+                  const std::vector<SeedMeasurements>* seedMeasurements = nullptr,
+                  std::vector<char>* seedSkipped = nullptr) const {
     alg.debug() << "Starting CKF track finding with " << paramseeds.size() << " seeds." << endmsg;
+    if (seedSkipped != nullptr) {
+      seedSkipped->assign(paramseeds.size(), 0);
+    }
 
     // Seed deduplication: skip the seeds whose measurements are all on a track
     // already output from an earlier seed of this call.
@@ -418,6 +445,9 @@ public:
     for (std::size_t iseed = 0; iseed < paramseeds.size(); ++iseed) {
       if (seedCoverage && seedCoverage->isCovered(iseed)) {
         ++nSeedsSkipped;
+        if (seedSkipped != nullptr) {
+          (*seedSkipped)[iseed] = 1;
+        }
         continue;
       }
       tracks.clear();

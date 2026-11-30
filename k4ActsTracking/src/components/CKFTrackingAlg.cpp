@@ -170,15 +170,16 @@ private:
   };
 
   /// Convert the seeds found by the triplet seeder into ACTS bound track
-  /// parameters and create the corresponding edm4hep seed tracks. The space
-  /// point indices stored in @p seeds reference @p spacePoints. The measurement
-  /// indices of each converted seed go to @p seedMeasurements, parallel to the
-  /// returned parameters.
+  /// parameters. The space point indices stored in @p seeds reference
+  /// @p spacePoints. The measurement indices and the edm4hep seed track (state
+  /// + hits, written after the CKF so deduplicated seeds can be left out) of
+  /// each converted seed go to @p seedMeasurements and @p seedTracks, parallel
+  /// to the returned parameters.
   std::vector<Acts::BoundTrackParameters>
   seedsToParameters(const Acts::SeedContainer& seeds, const Acts::SpacePointContainer& spacePoints,
-                    const ACTSTracking::HitContainer& hits, edm4hep::TrackCollection& seedCollection,
-                    Acts::MagneticFieldProvider::Cache& magCache,
-                    std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements) const;
+                    const ACTSTracking::HitContainer& hits, Acts::MagneticFieldProvider::Cache& magCache,
+                    std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements,
+                    std::vector<ACTSTracking::PendingSeedTrack>& seedTracks) const;
 
   /// Straight-line telescope seeding for field-free planar geometries (e.g.
   /// LUXE). Groups the seed-selected space points into layers along z, forms
@@ -260,6 +261,10 @@ private:
                                                        "Minimum dR between reference and inner hits in a seed."};
   Gaudi::Property<float> m_seedFinding_deltaRMaxBottom{this, "SeedFinding_DeltaRMaxBottom", 0.f,
                                                        "Maximum dR between reference and inner hits in a seed."};
+  Gaudi::Property<float> m_seedFinding_deltaZMax{
+      this, "SeedFinding_DeltaZMax", 0.f,
+      "Maximum |dz| between the hits of a seed doublet [mm] (ACTS DoubletSeedFinder deltaZMin/Max = -/+ this); "
+      "<= 0 disables the cut."};
   Gaudi::Property<float> m_seedFinding_collisionRegion{this, "SeedFinding_CollisionRegion", 75.0,
                                                        "Half-size of the collision region along z."};
   Gaudi::Property<float> m_seedFinding_zMax{this, "SeedFinding_ZMax", 600.0, "Maximum |z| of hits to consider."};
@@ -452,7 +457,8 @@ private:
       this, "SeedDeduplication", false,
       "Skip the CKF for a seed whose three hits are all on a track already found from an earlier seed. Acts on the "
       "seeds of one CKF task: the whole event with NumThreads = 1, otherwise each of a fixed set of contiguous "
-      "blocks of seeding-grid groups (about one per thread), so the result depends on NumThreads."};
+      "blocks of seeding-grid groups (about one per thread), so the result depends on NumThreads. Skipped seeds are "
+      "not written to OutputSeedCollection."};
   Gaudi::Property<unsigned int> m_seedDeduplicationMinMeasurements{
       this, "SeedDeduplication_MinMeasurements", 0,
       "Only tracks with at least this many measurements mark seeds as covered; 0 = every output track."};
@@ -720,7 +726,10 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   gridCfg.rMax = m_seedFinding_rMax;
   gridCfg.zMin = -m_seedFinding_zMax;
   gridCfg.zMax = m_seedFinding_zMax;
-  gridCfg.deltaRMax = m_seedFinding_deltaRMax;
+  // The phi (and default z) bins must span the largest doublet dR, else top or
+  // bottom candidates beyond DeltaRMax land outside the neighbouring bins.
+  gridCfg.deltaRMax = std::max(
+      {m_seedFinding_deltaRMax.value(), m_seedFinding_deltaRMaxTop.value(), m_seedFinding_deltaRMaxBottom.value()});
   gridCfg.cotThetaMax = cotThetaMax;
   gridCfg.impactMax = impactMax;
   gridCfg.bFieldInZ = bFieldInZ;
@@ -813,6 +822,10 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   bottomFinderCfg.cotThetaMax = cotThetaMax;
   bottomFinderCfg.minPt = minPt;
   bottomFinderCfg.interactionPointCut = m_seedFinding_interactionPointCut;
+  if (m_seedFinding_deltaZMax > 0.0f) {
+    bottomFinderCfg.deltaZMin = -m_seedFinding_deltaZMax;
+    bottomFinderCfg.deltaZMax = m_seedFinding_deltaZMax;
+  }
   if (m_seedFinding_doubletTimeCutNSigma > 0.0f) {
     bottomFinderCfg.useTime = true;
     bottomFinderCfg.timeCutNSigma = m_seedFinding_doubletTimeCutNSigma;
@@ -948,14 +961,17 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
 
     // Convert this task's seeds into bound track parameters and seed tracks.
     std::vector<ACTSTracking::SeedMeasurements> seedMeasurements;
+    std::vector<ACTSTracking::PendingSeedTrack> seedTracks;
     std::vector<Acts::BoundTrackParameters> paramseeds =
-        seedsToParameters(seeds, spacePoints, hits, seedCollection, localMagCache, seedMeasurements);
+        seedsToParameters(seeds, spacePoints, hits, localMagCache, seedMeasurements, seedTracks);
 
-    if (!m_runCKF)
-      return;
-
-    m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, localMagCache, trackCollection,
-                            m_trackMutex, &m_caloMonitor, &seedMeasurements);
+    // Seeds skipped by seed deduplication are not written to the seed collection.
+    std::vector<char> seedSkipped;
+    if (m_runCKF) {
+      m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, localMagCache, trackCollection,
+                              m_trackMutex, &m_caloMonitor, &seedMeasurements, &seedSkipped);
+    }
+    ACTSTracking::appendSeedTracks(seedCollection, m_seedMutex, seedTracks, seedSkipped);
   };
 
   tbb::task_arena arena(m_numThreads.value());
@@ -984,14 +1000,15 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
 
 std::vector<Acts::BoundTrackParameters>
 CKFTrackingAlg::seedsToParameters(const Acts::SeedContainer& seeds, const Acts::SpacePointContainer& spacePoints,
-                                  const ACTSTracking::HitContainer& hits, edm4hep::TrackCollection& seedCollection,
-                                  Acts::MagneticFieldProvider::Cache& magCache,
-                                  std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements) const {
+                                  const ACTSTracking::HitContainer& hits, Acts::MagneticFieldProvider::Cache& magCache,
+                                  std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements,
+                                  std::vector<ACTSTracking::PendingSeedTrack>& seedTracks) const {
   const Acts::GeometryContext geoCtx = Acts::GeometryContext::dangerouslyDefaultConstruct();
 
   std::vector<Acts::BoundTrackParameters> paramseeds;
   paramseeds.reserve(seeds.size());
   seedMeasurements.reserve(seeds.size());
+  seedTracks.reserve(seeds.size());
 
   auto position = [](const Acts::ConstSpacePointProxy& sp) {
     return Acts::Vector3(sp.xy()[0], sp.xy()[1], sp.zr()[0]);
@@ -1036,9 +1053,9 @@ CKFTrackingAlg::seedsToParameters(const Acts::SeedContainer& seeds, const Acts::
                                                            m_propagateBackward ? edm4hep::TrackState::AtLastHit
                                                                                : edm4hep::TrackState::AtFirstHit);
 
-    ACTSTracking::appendSeedTrack(seedCollection, m_seedMutex, seedTrackState,
-                                  std::array{hits[sourceLinkOf(bottomSp).index()], hits[sourceLinkOf(middleSp).index()],
-                                             hits[sourceLinkOf(topSp).index()]});
+    seedTracks.push_back({seedTrackState,
+                          {hits[sourceLinkOf(bottomSp).index()], hits[sourceLinkOf(middleSp).index()],
+                           hits[sourceLinkOf(topSp).index()]}});
 
     debug() << "Seed Parameters" << std::endl << *paramseed << endmsg;
   }
@@ -1088,6 +1105,7 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
 
   std::vector<Acts::BoundTrackParameters> paramseeds;
   std::vector<ACTSTracking::SeedMeasurements> seedMeasurements;
+  std::vector<ACTSTracking::PendingSeedTrack> seedTracks;
 
   // -------------------------------------------------------------------------
   // 2. Form straight-line triplets over consecutive layer triplets. For each
@@ -1149,9 +1167,9 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
         auto seedTrackState = ACTSTracking::makeSeedTrackState(*this, *m_actsGeoSvc, geoCtx, *paramseed, magCache,
                                                                m_propagateBackward ? edm4hep::TrackState::AtLastHit
                                                                                    : edm4hep::TrackState::AtFirstHit);
-        ACTSTracking::appendSeedTrack(seedCollection, m_seedMutex, seedTrackState,
-                                      std::array{hits[bottomSL.index()], hits[seedInputs[bestMid].sourceLink.index()],
-                                                 hits[seedInputs[ti].sourceLink.index()]});
+        seedTracks.push_back({seedTrackState,
+                              {hits[bottomSL.index()], hits[seedInputs[bestMid].sourceLink.index()],
+                               hits[seedInputs[ti].sourceLink.index()]}});
       }
     }
   }
@@ -1159,12 +1177,13 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
   debug() << "Telescope seeding: found " << paramseeds.size() << " seeds across " << layers.size() << " layers."
           << endmsg;
 
-  if (!m_runCKF) {
-    return;
+  // Seeds skipped by seed deduplication are not written to the seed collection.
+  std::vector<char> seedSkipped;
+  if (m_runCKF) {
+    m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, magCache, trackCollection, m_trackMutex,
+                            &m_caloMonitor, &seedMeasurements, &seedSkipped);
   }
-
-  m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, magCache, trackCollection, m_trackMutex,
-                          &m_caloMonitor, &seedMeasurements);
+  ACTSTracking::appendSeedTracks(seedCollection, m_seedMutex, seedTracks, seedSkipped);
 }
 
 DECLARE_COMPONENT(CKFTrackingAlg);
