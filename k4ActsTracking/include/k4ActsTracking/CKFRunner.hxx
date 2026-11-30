@@ -24,6 +24,7 @@
 #include "k4ActsTracking/IActsGeoSvc.h"
 #include "k4ActsTracking/Measurement.hxx"
 #include "k4ActsTracking/RunnerCommon.hxx"
+#include "k4ActsTracking/SelectingTrackStateCreator.hxx"
 #include "k4ActsTracking/SourceLink.hxx"
 
 // edm4hep
@@ -41,7 +42,6 @@
 #include <Acts/MagneticField/MagneticFieldProvider.hpp>
 #include <Acts/Surfaces/Surface.hpp>
 #include <Acts/TrackFinding/CombinatorialKalmanFilter.hpp>
-#include <Acts/TrackFinding/MeasurementSelector.hpp>
 #include <Acts/TrackFinding/TrackSelector.hpp>
 #include <Acts/Utilities/CalibrationContext.hpp>
 
@@ -214,8 +214,6 @@ public:
                   std::mutex& trackMutex, const CaloExtrapMonitor* caloMonitor = nullptr) const;
 
 private:
-  static Acts::MeasurementSelector::Config makeSelectorConfig(const Config& cfg);
-
   /// CKF branch stopper: drop a branch whose |pT| falls below threshold, or
   /// that has too many holes/outliers (keeping it if it already has enough
   /// measurements). Only connected when Config::useBranchStopper is set.
@@ -237,7 +235,7 @@ private:
   bool m_doTwoWayCKF = false;
   bool m_inflateCovarianceTwoWay = true;
   double m_twoWayInflateCovarianceFactor = 100.0;
-  Acts::MeasurementSelector::Config m_measSelConfig;
+  SelectingTrackStateCreator<CKFTrackContainer>::Cuts m_selectingCuts;
 
   std::unique_ptr<CombKalmanFilter> m_trackFinder;
   std::shared_ptr<const Acts::Surface> m_referenceSurface;

@@ -36,7 +36,6 @@
 #include <Acts/Propagator/DefaultActor.hpp>
 #include <Acts/Propagator/MaterialInteractor.hpp>
 #include <Acts/Surfaces/PerigeeSurface.hpp>
-#include <Acts/TrackFinding/TrackStateCreator.hpp>
 #include <Acts/TrackFitting/GainMatrixUpdater.hpp>
 #include <Acts/Utilities/TrackHelpers.hpp>
 
@@ -52,7 +51,6 @@ namespace ACTSTracking {
 namespace {
 
   using CKFTrackFinderOptions = Acts::CombinatorialKalmanFilterOptions<CKFTrackContainer>;
-  using TrackStateCreatorType = Acts::TrackStateCreator<ACTSTracking::SourceLinkAccessor::Iterator, CKFTrackContainer>;
 
   /**
    * @brief Anchor of the two-way CKF: the first (stem) state of @p track.
@@ -81,7 +79,8 @@ CKFRunner::CKFRunner(const IActsGeoSvc& geo, const Config& cfg)
       m_bsMaxHoles(cfg.bsMaxHoles), m_bsMaxOutliers(cfg.bsMaxOutliers), m_bsMinMeasurements(cfg.bsMinMeasurements),
       m_bsPtMin(cfg.bsPtMin), m_bsPtMinMeasurements(cfg.bsPtMinMeasurements), m_doTwoWayCKF(cfg.doTwoWayCKF),
       m_inflateCovarianceTwoWay(cfg.inflateCovarianceTwoWay),
-      m_twoWayInflateCovarianceFactor(cfg.twoWayInflateCovarianceFactor), m_measSelConfig(makeSelectorConfig(cfg)),
+      m_twoWayInflateCovarianceFactor(cfg.twoWayInflateCovarianceFactor),
+      m_selectingCuts{cfg.chi2CutOff, cfg.chi2CutOffOutlier, static_cast<std::size_t>(cfg.numMeasurementsCutOff)},
       m_trackFinder(std::make_unique<CombKalmanFilter>(makePropagator(geo, false))),
       m_referenceSurface(cfg.referenceSurface ? cfg.referenceSurface
                                               : Acts::Surface::makeShared<Acts::PerigeeSurface>(Acts::Vector3::Zero())),
@@ -112,20 +111,15 @@ void CKFRunner::findTracks(const CommonMessagingBase& msg, const ACTSTracking::M
   // findTracks() calls stay independent; the propagators, CKF and selector
   // config are shared read-only state.
   Acts::GainMatrixUpdater kfUpdater;
-  Acts::MeasurementSelector measSel{m_measSelConfig};
   ACTSTracking::MeasurementCalibrator measCal{measurements};
-  ACTSTracking::SourceLinkAccessor slAccessor;
-  slAccessor.container = &sourceLinks;
 
-  TrackStateCreatorType trackStateCreator;
-  trackStateCreator.sourceLinkAccessor.template connect<&ACTSTracking::SourceLinkAccessor::range>(&slAccessor);
-  trackStateCreator.calibrator.template connect<&ACTSTracking::MeasurementCalibrator::calibrate>(&measCal);
-  trackStateCreator.measurementSelector
-      .template connect<&Acts::MeasurementSelector::select<Acts::VectorMultiTrajectory>>(&measSel);
+  SelectingTrackStateCreator<CKFTrackContainer> selectingTrackStateCreator(sourceLinks, measurements, measCal,
+                                                                           m_selectingCuts);
 
   Acts::CombinatorialKalmanFilterExtensions<CKFTrackContainer> extensions;
   extensions.updater.connect<&Acts::GainMatrixUpdater::operator()<Acts::VectorMultiTrajectory>>(&kfUpdater);
-  extensions.createTrackStates.template connect<&TrackStateCreatorType::createTrackStates>(&trackStateCreator);
+  extensions.createTrackStates.template connect<&SelectingTrackStateCreator<CKFTrackContainer>::createTrackStates>(
+      &selectingTrackStateCreator);
   if (m_useBranchStopper) {
     extensions.branchStopper.template connect<&CKFRunner::branchStopper>(this);
   }
@@ -345,11 +339,6 @@ void CKFRunner::findTracks(const CommonMessagingBase& msg, const ACTSTracking::M
       }
     }
   }
-}
-
-Acts::MeasurementSelector::Config CKFRunner::makeSelectorConfig(const Config& cfg) {
-  return {{Acts::GeometryIdentifier(),
-           {{}, {cfg.chi2CutOff}, {static_cast<std::size_t>(cfg.numMeasurementsCutOff)}, {cfg.chi2CutOffOutlier}}}};
 }
 
 Acts::CombinatorialKalmanFilterBranchStopperResult
