@@ -94,8 +94,6 @@ CKFRunner::CKFRunner(const IActsGeoSvc& geo, const Config& cfg)
   }
 }
 
-CKFRunner::~CKFRunner() = default;
-
 std::string CKFRunner::twoWaySummary() const {
   return fmt::format("Two-way CKF: {} tracks extended by the second pass, {} kept single-pass (no anchor, second "
                      "pass failed or empty, no new measurement, or smoothing error).",
