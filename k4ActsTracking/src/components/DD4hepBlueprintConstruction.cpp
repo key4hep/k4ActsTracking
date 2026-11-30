@@ -251,6 +251,9 @@ struct ShellTrackerSpec {
   std::regex endcapFilter;   ///< The layer pattern to filter the endcap layers of one side
   AxisDefinition endcapAxes; ///< The axes directions for the endcap sensors
   Acts::ExtentEnvelope endcapEnvelope = kVertexEndcapEnvelope; ///< Envelope of the endcap layers
+  /// Passive elements stacked radially with the shell barrel layers, e.g.
+  /// support tubes between or support rings inside the barrel layers
+  std::vector<PassivePart> shellBarrelPassives = {};
 };
 
 /// A shell tracker whose central node is made of barrel layers
@@ -302,6 +305,12 @@ const auto IDEAVertexSpec = ShellVertexSpec{
 /// apart, hence the tight radial envelope. The barrel sensors end at
 /// |z| = 2400 mm, only 2.6 mm before the preshower endcaps, hence also the
 /// short envelope in z. The disk layers are named the same on both sides.
+/// Two of the passive barrel supports get a volume of their own: the carbon
+/// fibre rings the barrel rests on (layer_14_1, r = 2040-2045 mm, between the
+/// drift chamber and the barrel) and the support tube between the two double
+/// layers (layer_17_1, r = 2057.5-2067.5 mm). The stave supports (layer_10_1
+/// to layer_13_1) overlap the sensor layers radially and the disk supports
+/// sit inside the disk layers, so they get none.
 const auto IDEASiliconWrapperSpec = ShellTrackerSpec{
     .shellBarrel = {"SiWrB", std::regex{"layer_[01]_[12]"}},
     .barrelAxes = "XYZ",
@@ -311,6 +320,7 @@ const auto IDEASiliconWrapperSpec = ShellTrackerSpec{
     .endcapNegSide = "side-1",
     .endcapFilter = std::regex{"layer\\d+"},
     .endcapAxes = "XYZ",
+    .shellBarrelPassives = {{"SiWrB", "layer_14_1"}, {"SiWrB", "layer_17_1"}},
 };
 
 /// The IDEA preshower (muonSystemMuRWELL_o1_v01 in k4geo), one layer of
@@ -1064,7 +1074,8 @@ namespace {
   /// Make a tracker whose outermost barrel encloses the endcaps.
   ///
   /// @p centralNode is placed between the two endcap sides along z. The shell
-  /// barrel is then stacked radially around that z-stack.
+  /// barrel, together with the passive volumes of @c spec.shellBarrelPassives,
+  /// is then stacked radially around that z-stack.
   ///
   /// The gaps between the endcap sides and @p centralNode are filled with gap
   /// volumes. Extending a neighbour instead would break the symmetry: with
@@ -1100,8 +1111,13 @@ namespace {
                                           spec.endcapEnvelope);
     });
 
-    tracker->addChild(makeGroupedBarrel(builder, spec.shellBarrel.container, spec.shellBarrel.filter, spec.barrelAxes,
-                                        spec.barrelEnvelope));
+    auto barrel = makeGroupedBarrel(builder, spec.shellBarrel.container, spec.shellBarrel.filter, spec.barrelAxes,
+                                    spec.barrelEnvelope);
+    // The stack sorts its children by radius
+    for (const auto& passive : spec.shellBarrelPassives) {
+      barrel->addChild(makePassivePart(builder, passive));
+    }
+    tracker->addChild(std::move(barrel));
     return tracker;
   }
 
