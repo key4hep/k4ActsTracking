@@ -21,18 +21,16 @@ include(ExternalData)
 
 set(ExternalData_URL_TEMPLATES
   "https://key4hep.web.cern.ch/key4hep/k4ActsTracking/MuColl/data/%(hash)"
+  "https://key4hep.web.cern.ch/key4hep/k4ActsTracking/FCCee/data/%(hash)"
 )
 # Copy the files into the build tree instead of symlinking to the object store,
 # so that install() installs the files themselves
 set(ExternalData_NO_SYMLINKS ON)
 
 set(data_files
-  # Tracking geometries
-  MuColl_v1.root MuSIC_v1.root MuSIC_v2.root MAIA_v0.root
-  # Geometry descriptions
-  MuColl_v1.json MuSIC_v1.json MuSIC_v2.json MAIA_v0.json
   # Material maps
-  material-maps.json MAIA_v0_material.json MAIA_v0_gen3_material_map.json
+  MAIA_v0_gen3_material_map.json.zst
+  CLD_o2_v08_gen3_material_map.json.zst
 )
 
 set(data_args)
