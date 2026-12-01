@@ -535,6 +535,13 @@ void ActsGeoSvc::buildCaloFaceSurfaces() {
                   barrelHalfZRaw / UC::mm, barrelHalfZ / UC::mm, zEndcap / UC::mm, cornerGap / UC::mm)
            << endmsg;
   }
+  // A polygon barrel face reaches out to its corners, which the endcap disc
+  // covers. A round barrel face does not, so let the disc reach the corner gap
+  // beyond the barrel radius: tracks passing through the gap between the end
+  // of the barrel face and the disc still hit the disc.
+  if (haveBarrel && nSides == 0 && haveEndcap) {
+    rMax = std::max(rMax, barrelCircumradius + cornerGap);
+  }
 
   // --- Pass 2: build the surfaces ------------------------------------------
   if (haveBarrel && nSides == 0) {

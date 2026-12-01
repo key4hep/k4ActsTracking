@@ -27,6 +27,7 @@
 #include <Acts/Geometry/CuboidVolumeBounds.hpp>
 #include <Acts/Geometry/CylinderVolumeBounds.hpp>
 #include <Acts/Geometry/Extent.hpp>
+#include <Acts/Geometry/GeometryContext.hpp>
 #include <Acts/Geometry/LayerBlueprintNode.hpp>
 #include <Acts/Geometry/MaterialDesignatorBlueprintNode.hpp>
 #include <Acts/Geometry/NavigationPolicyFactory.hpp>
@@ -34,6 +35,11 @@
 #include <Acts/Geometry/TrackingVolume.hpp>
 #include <Acts/Geometry/VolumeAttachmentStrategy.hpp>
 #include <Acts/Navigation/TryAllNavigationPolicy.hpp>
+#include <Acts/Surfaces/CylinderBounds.hpp>
+#include <Acts/Surfaces/CylinderSurface.hpp>
+#include <Acts/Surfaces/DiscSurface.hpp>
+#include <Acts/Surfaces/PlaneSurface.hpp>
+#include <Acts/Surfaces/RectangleBounds.hpp>
 #include <Acts/Surfaces/Surface.hpp>
 #include <Acts/Utilities/AxisDefinitions.hpp>
 #include <Acts/Utilities/AxisSpec.hpp>
@@ -1284,6 +1290,50 @@ namespace {
         Acts::NavigationPolicyFactory{}.add<Acts::TryAllNavigationPolicy>(Acts::TryAllNavigationPolicy::Config{}));
   }
 
+  /// Move the calorimeter endcap faces out to |z| = @p minZ if they are closer
+  /// to the IP, e.g. where the calorimeter data put them inside a tracking
+  /// detector.
+  ///
+  /// The barrel faces are lengthened by the same amount, so that the gap
+  /// between their ends and the endcap discs stays as it was. As the faces are
+  /// those of the ActsGeoSvc, all later users see the moved faces.
+  ///
+  /// @param calo The calorimeter faces to adjust
+  /// @param minZ The smallest |z| of the endcap faces
+  ///
+  /// @throws std::invalid_argument if a barrel face is neither a cylinder nor a
+  ///         rectangular plane
+  void moveCaloEndcapFaces(IActsGeoSvc::CaloFaceSurfaces& calo, double minZ) {
+    if (!calo.endcapPos || !calo.endcapNeg || calo.endcapZ >= minZ) {
+      return;
+    }
+    const double shift = minZ - calo.endcapZ;
+    const auto disc = [&](double z) {
+      return Acts::Surface::makeShared<Acts::DiscSurface>(Acts::Transform3{Acts::Translation3(0., 0., z)},
+                                                          calo.endcapRMin, calo.endcapRMax);
+    };
+    calo.endcapPos = disc(minZ);
+    calo.endcapNeg = disc(-minZ);
+    calo.endcapZ = minZ;
+
+    const auto gctx = Acts::GeometryContext::dangerouslyDefaultConstruct();
+    const double barrelHalfZ = calo.barrelHalfZ + shift;
+    for (auto& face : calo.barrelFaces) {
+      const Acts::Transform3& transform = face->localToGlobalTransform(gctx);
+      if (const auto* cylinder = dynamic_cast<const Acts::CylinderBounds*>(&face->bounds()); cylinder != nullptr) {
+        face = Acts::Surface::makeShared<Acts::CylinderSurface>(transform, cylinder->get(Acts::CylinderBounds::eR),
+                                                                barrelHalfZ);
+      } else if (const auto* rectangle = dynamic_cast<const Acts::RectangleBounds*>(&face->bounds());
+                 rectangle != nullptr) {
+        face = Acts::Surface::makeShared<Acts::PlaneSurface>(
+            transform, std::make_shared<Acts::RectangleBounds>(rectangle->halfLengthX(), barrelHalfZ));
+      } else {
+        throw std::invalid_argument("moveCaloEndcapFaces: unexpected calorimeter barrel face");
+      }
+    }
+    calo.barrelHalfZ = barrelHalfZ;
+  }
+
   /// Outer radius shared by the calo barrel and endcap volumes.
   ///
   /// The endcap disc usually reaches further out than the barrel corners, so
@@ -1649,8 +1699,7 @@ namespace CLD_o2_v07 {
 
 namespace IDEA_o1_v04 {
   void populateBlueprint(const std::string& detName, Acts::Blueprint& root,
-                         ActsPlugins::DD4hep::BlueprintBuilder& builder,
-                         [[maybe_unused]] const IActsGeoSvc::CaloFaceSurfaces& calo) {
+                         ActsPlugins::DD4hep::BlueprintBuilder& builder, IActsGeoSvc::CaloFaceSurfaces& calo) {
     // Build the tracker detectors as radial children of the supplied
     // container.
     auto buildTrackers = [&](ContainerBlueprintNode& outer) {
@@ -1674,10 +1723,14 @@ namespace IDEA_o1_v04 {
                                                   std::move(trackersAndSolenoid), "Preshower"));
     };
 
-    // The calo faces are not usable for IDEA yet: DRcalo is a single
-    // DetElement flagged both BARREL and ENDCAP, without a polygon symmetry
-    // and with its own extent[] layout, so the barrel face is skipped and the
-    // endcap disc ends up at the wrong place. Keep the purely radial layout.
+    // The preshower endcaps reach |z| = 2506 mm (2508.5 mm with their
+    // envelope), beyond the nominal calorimeter endcap face at 2500 mm, as some
+    // preshower chambers overlap the dual-readout towers in k4geo. Keep the
+    // preshower whole and move the calorimeter faces behind it.
+    Blueprints::moveCaloEndcapFaces(calo, 2510_mm);
+
+    // The calo faces are not part of the IDEA blueprint yet. Keep the purely
+    // radial layout.
     auto& outer = root.addCylinderContainer(detName, AxisR);
     buildTrackers(outer);
   }
