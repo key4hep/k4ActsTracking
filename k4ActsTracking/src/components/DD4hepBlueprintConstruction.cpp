@@ -1166,7 +1166,9 @@ namespace ILD_FCCee_v02 {
           Blueprints::makeNestedInnerTracker(builder, std::move(vertex), Blueprints::UngroupedNestedInnerTrackerSpec);
       outer.addChild(innerTracker);
 
-      // TODO: Add SET (see V01 for caveats)
+      auto set =
+          Blueprints::makeBarrel(builder, Blueprints::SETSpec, Blueprints::kBarrelEnvelope, Blueprints::doubleLayerKey);
+      outer.addChild(set);
     };
 
     if (calo.empty()) {
