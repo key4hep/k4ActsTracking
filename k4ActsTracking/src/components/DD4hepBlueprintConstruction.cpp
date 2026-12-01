@@ -1261,7 +1261,7 @@ namespace {
   ///
   /// @throws std::invalid_argument if a layer is not a hyperboloid or a cell
   ///         has no sense wire tube
-  [[maybe_unused]] std::vector<std::shared_ptr<Acts::Surface>>
+  std::vector<std::shared_ptr<Acts::Surface>>
   makeIDEADriftChamberWires(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
     // DD4hep native lengths are cm, Acts works in mm
     const double toActs = Acts::UnitConstants::cm / dd4hep::cm;
@@ -1311,15 +1311,28 @@ namespace {
     return wires;
   }
 
-  /// Make the IDEA drift chamber (DCH_v2 in k4geo).
+  /// Make the IDEA drift chamber (DCH_v2 in k4geo): one volume, the gas
+  /// envelope of the chamber, holding the straw surfaces of all its sense
+  /// wires, see @c makeIDEADriftChamberWires.
   ///
-  /// For now a single passive placeholder volume (its gas envelope).
+  /// The volume is navigated with a TryAll policy, which tests every wire at
+  /// each step: simple and certainly correct, but slow with ~56k wires. It is
+  /// the reference for a faster policy later.
   ///
   /// @param builder The Blueprint builder that drives the construction
   ///
   /// @returns The drift chamber blueprint node
   std::shared_ptr<BlueprintNode> makeIDEADriftChamber(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
-    return builder.makePassiveElement(requireDetElement(builder, "DCH_v2"));
+    const auto dch = requireDetElement(builder, "DCH_v2");
+    auto volume =
+        std::make_unique<Acts::TrackingVolume>(builder.backend().passiveVolume(dch), builder.backend().nameOf(dch));
+    for (auto& wire : makeIDEADriftChamberWires(builder)) {
+      volume->addSurface(std::move(wire));
+    }
+    auto node = std::make_shared<Acts::StaticBlueprintNode>(std::move(volume));
+    node->setNavigationPolicyFactory(std::make_shared<Acts::NavigationPolicyFactory>(
+        Acts::NavigationPolicyFactory{}.add<Acts::TryAllNavigationPolicy>(Acts::TryAllNavigationPolicy::Config{})));
+    return node;
   }
 
   /// Make the tracker built from the k4geo VertexComplete_o1_v04 and
