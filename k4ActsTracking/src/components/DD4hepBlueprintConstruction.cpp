@@ -38,30 +38,41 @@
 #include <Acts/Surfaces/CylinderBounds.hpp>
 #include <Acts/Surfaces/CylinderSurface.hpp>
 #include <Acts/Surfaces/DiscSurface.hpp>
+#include <Acts/Surfaces/LineBounds.hpp>
 #include <Acts/Surfaces/PlaneSurface.hpp>
 #include <Acts/Surfaces/RectangleBounds.hpp>
 #include <Acts/Surfaces/Surface.hpp>
 #include <Acts/Utilities/AxisDefinitions.hpp>
 #include <Acts/Utilities/AxisSpec.hpp>
 #include <ActsPlugins/DD4hep/BlueprintBuilder.hpp>
+#include <ActsPlugins/DD4hep/DD4hepDetectorElement.hpp>
 #include <ActsPlugins/Root/TGeoAxes.hpp>
+#include <ActsPlugins/Root/TGeoSurfaceConverter.hpp>
 
 #include <DD4hep/DD4hepUnits.h>
 #include <DD4hep/Shapes.h>
 #include <DD4hep/Volumes.h>
+#include <DDRec/DetectorData.h>
 
+#include <TGeoHype.h>
+#include <TGeoMatrix.h>
+#include <TGeoNode.h>
 #include <TGeoTube.h>
+#include <TGeoVolume.h>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1225,6 +1236,79 @@ namespace {
     auto shell = spec.shell;
     shell.shellBarrel.filter = outermostLayer;
     return makeShellTracker(builder, shell, std::move(barrel), name);
+  }
+
+  /// Make the sense wire surfaces of the IDEA drift chamber (DCH_v2 in k4geo,
+  /// DriftChamber_o1_v02), one straw surface per drift cell.
+  ///
+  /// Each cell DetElement holds its sense wire as a tube node "*_swire", but
+  /// not as a DetElement of its own. The surface lies on that wire (placement
+  /// of the cell times placement of the wire in the cell) and has the wire's
+  /// half length; its detector element takes the cell for the cellID. Its
+  /// radius is the largest distance from the wire to a corner of its cell: the
+  /// cells are nearly square, and a track crossing a cell near a corner passes
+  /// the wire at up to that distance, so with half the cell size it would miss
+  /// the surface. The layers are hyperboloids (stereo wires), so the cells are
+  /// largest at the end plates, where the radius is taken.
+  ///
+  /// The detector elements are attached to their cell DetElements, as the
+  /// BlueprintBuilder does with its elements, which keeps them alive as long as
+  /// the geometry.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  ///
+  /// @returns The sense wire surfaces
+  ///
+  /// @throws std::invalid_argument if a layer is not a hyperboloid or a cell
+  ///         has no sense wire tube
+  [[maybe_unused]] std::vector<std::shared_ptr<Acts::Surface>>
+  makeIDEADriftChamberWires(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
+    // DD4hep native lengths are cm, Acts works in mm
+    const double toActs = Acts::UnitConstants::cm / dd4hep::cm;
+    std::vector<std::shared_ptr<Acts::Surface>> wires;
+    for (const auto& [layerName, layer] : requireDetElement(builder, "DCH_v2").children()) {
+      const auto* hype = dynamic_cast<const TGeoHype*>(layer.placement().volume().solid().ptr());
+      if (hype == nullptr) {
+        throw std::invalid_argument(fmt::format("Drift chamber layer '{}' is not a hyperboloid", layerName));
+      }
+      const auto& cells = layer.children();
+      // Inner and outer radius of the layer at the end plates
+      const auto radiusAtEndPlate = [&](double radius, double stereoDeg) {
+        return std::hypot(radius, hype->GetDz() * std::tan(stereoDeg * std::numbers::pi / 180.));
+      };
+      const double rIn = radiusAtEndPlate(hype->GetRmin(), hype->GetStIn());
+      const double rOut = radiusAtEndPlate(hype->GetRmax(), hype->GetStOut());
+      // Circumference at the middle of the layer, 2 pi (rIn + rOut) / 2, shared by its cells
+      const double cellWidth = std::numbers::pi * (rIn + rOut) / static_cast<double>(cells.size());
+      const double wireRadius = 0.5 * std::hypot(rOut - rIn, cellWidth) * toActs;
+
+      for (const auto& [cellName, cell] : cells) {
+        const TGeoVolume* cellVolume = cell.placement().ptr()->GetVolume();
+        const TGeoNode* wire = nullptr;
+        for (int i = 0; i < cellVolume->GetNdaughters() && wire == nullptr; ++i) {
+          if (std::string_view{cellVolume->GetNode(i)->GetName()}.find("_swire") != std::string_view::npos) {
+            wire = cellVolume->GetNode(i);
+          }
+        }
+        if (wire == nullptr) {
+          throw std::invalid_argument(fmt::format("Drift chamber cell '{}' has no sense wire", cellName));
+        }
+        TGeoHMatrix wireMatrix = cell.nominal().worldTransformation();
+        wireMatrix.Multiply(wire->GetMatrix());
+        const auto [bounds, transform, thickness] = ActsPlugins::TGeoSurfaceConverter::lineComponents(
+            *wire->GetVolume()->GetShape(), wireMatrix.GetRotationMatrix(), wireMatrix.GetTranslation(), toActs);
+        if (bounds == nullptr) {
+          throw std::invalid_argument(fmt::format("Sense wire of drift chamber cell '{}' is not a tube", cellName));
+        }
+        auto element = std::make_shared<ActsPlugins::DD4hepDetectorElement>(
+            cell, transform,
+            std::make_shared<const Acts::LineBounds>(wireRadius, bounds->get(Acts::LineBounds::eHalfLengthZ)));
+        cell.addExtension<ActsPlugins::DD4hepDetectorElementExtension>(
+            new dd4hep::rec::StructExtension(ActsPlugins::DD4hepDetectorElementExtension(element)));
+        wires.push_back(element->surface().getSharedPtr());
+      }
+    }
+    return wires;
   }
 
   /// Make the IDEA drift chamber (DCH_v2 in k4geo).
