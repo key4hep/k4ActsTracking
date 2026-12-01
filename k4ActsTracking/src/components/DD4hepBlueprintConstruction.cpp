@@ -1374,7 +1374,14 @@ namespace {
   /// (the top-level z container). The volume abuts the central region in z and
   /// extends out beyond the disc face; it shares the central radial extent so
   /// it stacks cleanly along z.
-  void addCaloEndcap(BlueprintNode& parent, const IActsGeoSvc::CaloFaceSurfaces& calo, bool positive) {
+  ///
+  /// @param parent    The top-level z container
+  /// @param calo      The calorimeter faces
+  /// @param positive  Whether to add the endcap at positive or negative z
+  /// @param minZInner Smallest |z| at which the volume may start, for a central
+  ///                  region reaching beyond the calo barrel volume in z
+  void addCaloEndcap(BlueprintNode& parent, const IActsGeoSvc::CaloFaceSurfaces& calo, bool positive,
+                     double minZInner = 0.) {
     const auto& disc = positive ? calo.endcapPos : calo.endcapNeg;
     if (!disc) {
       return;
@@ -1385,7 +1392,7 @@ namespace {
     // top-level z-stack sees a small gap rather than an overlap. The endcap
     // disc (at endcapZ, which the surface builder keeps clear of the barrel)
     // then sits comfortably inside the volume.
-    const double zInner = calo.barrelHalfZ + 2 * pad;
+    const double zInner = std::max(calo.barrelHalfZ + 2 * pad, minZInner);
     const double zOuter = calo.endcapZ + 10_mm; // beyond the disc face
     const double halfZ = std::max(5_mm, (zOuter - zInner) / 2.0);
     const double zc = (zInner + zOuter) / 2.0;
@@ -1729,10 +1736,27 @@ namespace IDEA_o1_v04 {
     // preshower whole and move the calorimeter faces behind it.
     Blueprints::moveCaloEndcapFaces(calo, 2510_mm);
 
-    // The calo faces are not part of the IDEA blueprint yet. Keep the purely
-    // radial layout.
-    auto& outer = root.addCylinderContainer(detName, AxisR);
-    buildTrackers(outer);
+    if (calo.empty()) {
+      // No calorimeter face: keep the purely radial layout.
+      auto& outer = root.addCylinderContainer(detName, AxisR);
+      buildTrackers(outer);
+      return;
+    }
+
+    // The calorimeter wraps everything else, so the top level is a z-stack
+    // [calo -endcap | central (trackers, solenoid, preshower + calo barrel) |
+    // calo +endcap], as for CLD. The preshower endcaps reach |z| = 2508.5 mm,
+    // beyond the calo barrel volume, so the calo endcap volumes start only just
+    // in front of their discs.
+    auto& world = root.addCylinderContainer(detName, AxisZ);
+    const double caloEndcapZInner = calo.endcapZ - 1_mm;
+    Blueprints::addCaloEndcap(world, calo, /*positive=*/false, caloEndcapZInner);
+    auto& central = world.addCylinderContainer(detName + "Central", AxisR);
+    buildTrackers(central);
+    if (!calo.barrelFaces.empty()) {
+      Blueprints::addCaloBarrel(central, calo);
+    }
+    Blueprints::addCaloEndcap(world, calo, /*positive=*/true, caloEndcapZInner);
   }
 } // namespace IDEA_o1_v04
 } // namespace FCCee
