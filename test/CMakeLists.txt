@@ -68,8 +68,10 @@ endfunction()
 #              [FIXTURES_REQUIRED <fix>...] [FIXTURES_SETUP <fix>])
 #
 # Runs ddsim with a fixed 10-event mu- particle gun (multiplicity 10, uniform
-# distribution). Detector-specific args (--compactFile, --outputFile,
-# --gun.momentumMin/Max, etc.) go in DDSIM_EXTRA_ARGS and are forwarded verbatim.
+# distribution) and a fixed random seed, so every run simulates the same events
+# (ddsim otherwise picks a random seed). Detector-specific args (--compactFile,
+# --outputFile, --gun.momentumMin/Max, etc.) go in DDSIM_EXTRA_ARGS and are
+# forwarded verbatim.
 function(add_sim_test _name)
   cmake_parse_arguments(ARG ""
     "WORKING_DIRECTORY;FIXTURES_SETUP"
@@ -80,6 +82,7 @@ function(add_sim_test _name)
   add_test(NAME ${_name}
     WORKING_DIRECTORY ${ARG_WORKING_DIRECTORY}
     COMMAND ddsim --runType=batch -G -N=10
+                  --random.seed 42
                   --gun.multiplicity 10
                   --gun.particle mu-
                   --gun.distribution uniform
@@ -289,6 +292,7 @@ if(DEFINED ENV{luxegeo_DIR})
     COMMAND ddsim --compactFile ${_luxe_compact}
                   --runType batch
                   --numberOfEvents 10
+                  --random.seed 42
                   --enableGun
                   --gun.particle e+
                   --gun.multiplicity 10
