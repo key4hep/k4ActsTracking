@@ -19,6 +19,7 @@
 #pragma once
 
 // ACTS
+#include <Acts/Definitions/TrackParametrization.hpp>
 #include <Acts/EventData/BoundTrackParameters.hpp>
 #include <Acts/EventData/FreeTrackParameters.hpp>
 #include <Acts/EventData/ParticleHypothesis.hpp>
@@ -27,6 +28,24 @@
 #include <cmath>
 
 namespace ACTSTracking {
+
+namespace detail {
+  // acts-project/acts#6595 deprecates Acts::eBoundPhi/eBoundTheta in favour of
+  // Acts::eBoundDir0/eBoundDir1 (same values); use the new names when available.
+  template <typename Indices>
+  consteval Indices boundDirIndex(bool second) {
+    if constexpr (requires { Indices::eBoundDir0; }) {
+      return second ? Indices::eBoundDir1 : Indices::eBoundDir0;
+    } else {
+      return second ? Indices::eBoundTheta : Indices::eBoundPhi;
+    }
+  }
+} // namespace detail
+
+//! Bound parameter index of phi (Acts::eBoundDir0, or Acts::eBoundPhi in older ACTS)
+inline constexpr Acts::BoundIndices eBoundDir0 = detail::boundDirIndex<Acts::BoundIndices>(false);
+//! Bound parameter index of theta (Acts::eBoundDir1, or Acts::eBoundTheta in older ACTS)
+inline constexpr Acts::BoundIndices eBoundDir1 = detail::boundDirIndex<Acts::BoundIndices>(true);
 
 //! Build a diagonal initial track covariance matrix from per-parameter error estimates
 /**
@@ -45,8 +64,8 @@ inline Acts::BoundMatrix makeInitialCovariance(double p, double errPos, double e
   cov(Acts::eBoundLoc0, Acts::eBoundLoc0) = std::pow(errPos, 2);
   cov(Acts::eBoundLoc1, Acts::eBoundLoc1) = std::pow(errPos, 2);
   cov(Acts::eBoundTime, Acts::eBoundTime) = std::pow(errTime, 2);
-  cov(Acts::eBoundPhi, Acts::eBoundPhi) = std::pow(errPhi, 2);
-  cov(Acts::eBoundTheta, Acts::eBoundTheta) = std::pow(errLambda, 2);
+  cov(eBoundDir0, eBoundDir0) = std::pow(errPhi, 2);
+  cov(eBoundDir1, eBoundDir1) = std::pow(errLambda, 2);
   cov(Acts::eBoundQOverP, Acts::eBoundQOverP) = std::pow(errRelP / p, 2) + std::pow(errQOverP, 2);
   return cov;
 }
