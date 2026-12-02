@@ -533,7 +533,7 @@ private:
     // estimate to be reliable, drop it if |pT| has fallen below threshold.
     if (m_bsPtMin > 0.0 && nMeas >= m_bsPtMinMeasurements) {
       const auto& params = trackState.hasFiltered() ? trackState.filtered() : trackState.predicted();
-      const double theta = params[eBoundDir1];
+      const double theta = params[Acts::eBoundDir1];
       const double qOverP = params[Acts::eBoundQOverP];
       if (qOverP != 0.0) {
         const double pt = std::abs(std::sin(theta) / qOverP); // native momentum units

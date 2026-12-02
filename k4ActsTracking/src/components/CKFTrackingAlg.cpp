@@ -19,7 +19,6 @@
 
 // k4ActsTracking
 #include "k4ActsTracking/CKFRunner.hxx"
-#include "k4ActsTracking/CKFTracking.hxx"
 #include "k4ActsTracking/CellIDSelector.h"
 #include "k4ActsTracking/Helpers.hxx"
 #include "k4ActsTracking/IActsGeoSvc.h"
@@ -124,8 +123,8 @@ std::optional<Acts::BoundTrackParameters> estimateStraightLineSeedParameters(
   Acts::BoundVector params = Acts::BoundVector::Zero();
   params[Acts::eBoundLoc0] = (*local)[0];
   params[Acts::eBoundLoc1] = (*local)[1];
-  params[ACTSTracking::eBoundDir0] = Acts::VectorHelpers::phi(dir);
-  params[ACTSTracking::eBoundDir1] = Acts::VectorHelpers::theta(dir);
+  params[Acts::eBoundDir0] = Acts::VectorHelpers::phi(dir);
+  params[Acts::eBoundDir1] = Acts::VectorHelpers::theta(dir);
   params[Acts::eBoundQOverP] = 1.0 / nominalP; // charge sign is irrelevant at B = 0
   params[Acts::eBoundTime] = ACTSTracking::hitTime(startHit);
 
