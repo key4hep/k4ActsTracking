@@ -30,6 +30,7 @@
 
 #include <ActsPlugins/DD4hep/BlueprintBuilder.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -101,8 +102,12 @@ public:
 private:
   using BlueprintBuilder = ActsPlugins::DD4hep::BlueprintBuilder;
 
-  using BlueprintPopulationFunc = void(const std::string&, Acts::Blueprint&, BlueprintBuilder&,
-                                       const CaloFaceSurfaces&);
+  /// A population function may take the calo-face surfaces as a mutable
+  /// reference to adjust them to the detector, e.g. move them out of a
+  /// tracking detector; all later users of caloFaceSurfaces() see the adjusted
+  /// surfaces. Most take them as a const reference, which std::function in the
+  /// registry accepts as well.
+  using BlueprintPopulationFunc = void(const std::string&, Acts::Blueprint&, BlueprintBuilder&, CaloFaceSurfaces&);
 
   /// Build the ECAL inner-face surfaces (m_caloFaceSurfaces) from the DD4hep
   /// geometry. Surfaces are located via DetType flags and dimensioned from the
@@ -129,7 +134,7 @@ private:
   std::shared_ptr<const Acts::TrackingGeometry> m_trackingGeo{nullptr};
   std::shared_ptr<const Acts::MagneticFieldProvider> m_magneticField{nullptr};
   std::unordered_map<dd4hep::CellID, const Acts::Surface*> m_cellIDToSurface{};
-  std::unordered_map<std::string, BlueprintPopulationFunc*> m_bluePrintPopulationFuncs{};
+  std::unordered_map<std::string, std::function<BlueprintPopulationFunc>> m_bluePrintPopulationFuncs{};
   std::string m_cellIDEncodingString{};
   CaloFaceSurfaces m_caloFaceSurfaces{};
   std::vector<Acts::GeometryIdentifier> m_caloSurfaceGeoIds{};
