@@ -29,11 +29,16 @@ add_subdirectory(unittests)
 # this branch (e.g. CKFTrackingAlg) are reported as "No factory available".
 # LD_PRELOADing the locally built module makes its factories register first;
 # PluginService keeps the first registration, so the local components win.
+# The Python configurables (Gaudi.Configurables) come from the <project>.confdb2
+# files found along LD_LIBRARY_PATH; Gaudi writes ours to CMAKE_BINARY_DIR, which
+# differs from PROJECT_BINARY_DIR when k4ActsTracking is built as a subproject,
+# so put it ahead of the environment's (stale) copy too.
 set(test_environment "\
 LD_PRELOAD=$<TARGET_FILE:k4ActsTrackingPlugins>;\
 LD_LIBRARY_PATH=\
 ${PROJECT_BINARY_DIR}:\
 ${PROJECT_BINARY_DIR}/${PROJECT_NAME}:\
+${CMAKE_BINARY_DIR}:\
 $ENV{LD_LIBRARY_PATH};\
 PYTHONPATH=\
 ${CMAKE_CURRENT_SOURCE_DIR}/options:\
@@ -173,6 +178,7 @@ add_k4run_test(reco_MAIA_Gen3
              --IOSvc.Output particle_gun_MAIA_CKFTracks.edm4hep.root
   USE_TEST_ENV
   FIXTURES_REQUIRED sim_maia_fixture
+  FIXTURES_SETUP reco_maia_fixture
 )
 
 add_k4run_test(reco_MAIA_Gen3_outsideInTracking
@@ -213,6 +219,51 @@ add_test(NAME check_MAIA_Gen3_twoWayInsideOut
 )
 set_test_env(check_MAIA_Gen3_twoWayInsideOut)
 set_tests_properties(check_MAIA_Gen3_twoWayInsideOut PROPERTIES FIXTURES_REQUIRED reco_maia_twoway_insideout_fixture)
+
+# Outside-in two-way with SeedDeduplication, checked against the run without it
+add_k4run_test(reco_MAIA_Gen3_outsideInTracking_seedDedup
+  OPTIONS_FILE ${CMAKE_CURRENT_LIST_DIR}/options/MAIA_CKFTrackingAlg.py
+  EXTRA_ARGS --compactFile=${_maia_compact}
+             --IOSvc.Input particle_gun_MAIA_SIM.edm4hep.root
+             --IOSvc.Output particle_gun_MAIA_CKFTracks_outsideIn_seedDedup.edm4hep.root
+             --outsideIn --seedDeduplication
+  USE_TEST_ENV
+  FIXTURES_REQUIRED sim_maia_fixture
+  FIXTURES_SETUP reco_maia_outsidein_seeddedup_fixture
+)
+
+add_test(NAME check_MAIA_Gen3_seedDeduplication
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_CURRENT_LIST_DIR}/scripts/seed_dedup_check.py
+          particle_gun_MAIA_CKFTracks_outsideIn.edm4hep.root
+          particle_gun_MAIA_CKFTracks_outsideIn_seedDedup.edm4hep.root
+)
+set_test_env(check_MAIA_Gen3_seedDeduplication)
+set_tests_properties(check_MAIA_Gen3_seedDeduplication PROPERTIES
+  FIXTURES_REQUIRED "reco_maia_outsidein_fixture;reco_maia_outsidein_seeddedup_fixture")
+
+# Same for the default inside-out CKF, to see the effect there; it may remove nothing
+add_k4run_test(reco_MAIA_Gen3_seedDedup
+  OPTIONS_FILE ${CMAKE_CURRENT_LIST_DIR}/options/MAIA_CKFTrackingAlg.py
+  EXTRA_ARGS --compactFile=${_maia_compact}
+             --IOSvc.Input particle_gun_MAIA_SIM.edm4hep.root
+             --IOSvc.Output particle_gun_MAIA_CKFTracks_seedDedup.edm4hep.root
+             --seedDeduplication
+  USE_TEST_ENV
+  FIXTURES_REQUIRED sim_maia_fixture
+  FIXTURES_SETUP reco_maia_seeddedup_fixture
+)
+
+add_test(NAME check_MAIA_Gen3_seedDeduplication_insideOut
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_CURRENT_LIST_DIR}/scripts/seed_dedup_check.py
+          particle_gun_MAIA_CKFTracks.edm4hep.root
+          particle_gun_MAIA_CKFTracks_seedDedup.edm4hep.root
+          --allowNoRemoval
+)
+set_test_env(check_MAIA_Gen3_seedDeduplication_insideOut)
+set_tests_properties(check_MAIA_Gen3_seedDeduplication_insideOut PROPERTIES
+  FIXTURES_REQUIRED "reco_maia_fixture;reco_maia_seeddedup_fixture")
 
 # Material pipeline: record -> map -> validate. Only checks that the steps run
 # and read each other's files.
