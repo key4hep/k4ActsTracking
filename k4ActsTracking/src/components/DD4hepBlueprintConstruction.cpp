@@ -186,7 +186,7 @@ const auto UngroupedInnerTrackerSpec = TrackerSpec{
 const auto SETSpec = TrackerSpec{
     .barrelContainer = "SET",
     .barrelAxes = "YZX",
-    .barrelFilter = std::regex{"set_ladder_(\\d)_\\d_\\d+"},
+    .barrelFilter = std::regex{"set_ladder_(\\d)_\\d+_\\d+"},
     .endcapContainer = "<unused>",
     .endcapAxes = "XYZ",
     .endcapPosFilter = {},
@@ -1124,10 +1124,6 @@ namespace ILD_FCCee_v01 {
                                                           Blueprints::UngroupedInnerTrackerSpec, "InnerTrackerEndcap");
       outer.addChild(innerTrackerEndcap);
 
-      // TODO: this is not yet properly working only part of the SET show up in
-      // the exporte .obj geometry. This usually indicates some issues with the
-      // AxisDirection, but that would mean that there are different
-      // AxisDirections in play for the SET geometry
       auto set =
           Blueprints::makeBarrel(builder, Blueprints::SETSpec, Blueprints::kBarrelEnvelope, Blueprints::doubleLayerKey);
       outer.addChild(set);
@@ -1170,7 +1166,9 @@ namespace ILD_FCCee_v02 {
           Blueprints::makeNestedInnerTracker(builder, std::move(vertex), Blueprints::UngroupedNestedInnerTrackerSpec);
       outer.addChild(innerTracker);
 
-      // TODO: Add SET (see V01 for caveats)
+      auto set =
+          Blueprints::makeBarrel(builder, Blueprints::SETSpec, Blueprints::kBarrelEnvelope, Blueprints::doubleLayerKey);
+      outer.addChild(set);
     };
 
     if (calo.empty()) {

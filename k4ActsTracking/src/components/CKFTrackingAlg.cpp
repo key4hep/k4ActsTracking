@@ -124,8 +124,8 @@ std::optional<Acts::BoundTrackParameters> estimateStraightLineSeedParameters(
   Acts::BoundVector params = Acts::BoundVector::Zero();
   params[Acts::eBoundLoc0] = (*local)[0];
   params[Acts::eBoundLoc1] = (*local)[1];
-  params[Acts::eBoundPhi] = Acts::VectorHelpers::phi(dir);
-  params[Acts::eBoundTheta] = Acts::VectorHelpers::theta(dir);
+  params[Acts::eBoundDir0] = Acts::VectorHelpers::phi(dir);
+  params[Acts::eBoundDir1] = Acts::VectorHelpers::theta(dir);
   params[Acts::eBoundQOverP] = 1.0 / nominalP; // charge sign is irrelevant at B = 0
   params[Acts::eBoundTime] = ACTSTracking::hitTime(startHit);
 
