@@ -76,6 +76,12 @@ public:
                                                  "Name of the 3D visualization file"};
   Gaudi::Property<bool> m_dumpVisualization{this, "DumpVisualization", false,
                                             "Whether or not to create a 3D visualization dump"};
+  Gaudi::Property<std::string> m_geometryOutputFile{
+      this, "GeometryOutputFile", "",
+      "Write the tracking geometry (volumes, portals, surfaces, navigation policies and material) to this file with "
+      "ACTS' TrackingGeometryJsonConverter, e.g. for plotting it or inspecting it without loading DD4hep. The "
+      "extension selects the format: '.json', '.cbor', or zstd compressed '.json.zst', '.cbor.zst'. Empty (the "
+      "default) writes nothing."};
   Gaudi::Property<std::string> m_encodingStringConstant{
       this, "EncodingStringVariable", "GlobalTrackerReadoutID",
       "Name of the DD4hep constant holding the CellID encoding string."};

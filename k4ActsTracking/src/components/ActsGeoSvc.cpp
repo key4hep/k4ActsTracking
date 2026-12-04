@@ -54,6 +54,7 @@
 #include <ActsPlugins/DD4hep/BlueprintBuilder.hpp>
 #include <ActsPlugins/DD4hep/DD4hepDetectorElement.hpp>
 #include <ActsPlugins/DD4hep/DD4hepFieldAdapter.hpp>
+#include <ActsPlugins/Json/TrackingGeometryJsonConverter.hpp>
 #include <ActsPlugins/Json/TrackingGeometryMaterialJsonConverter.hpp>
 #include <ActsPlugins/Root/RootMaterialDecorator.hpp>
 
@@ -72,6 +73,7 @@
 
 #include <array>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <numbers>
 #include <string>
@@ -347,6 +349,20 @@ StatusCode ActsGeoSvc::initialize() {
     Acts::ObjVisualization3D vis{4, 0.001};
     m_trackingGeo->visualize(vis, gctxt);
     vis.write(m_objDumpFileName.value());
+  }
+
+  if (!m_geometryOutputFile.value().empty()) {
+    try {
+      const Acts::TrackingGeometryJsonConverter converter{Acts::TrackingGeometryJsonConverter::Config::defaultConfig(),
+                                                          makeActsGaudiLogger(this)};
+      converter.toFile(gctxt, *m_trackingGeo, m_geometryOutputFile.value());
+    } catch (const std::exception& e) {
+      error() << fmt::format("Could not write the tracking geometry to '{}': {}", m_geometryOutputFile.value(),
+                             e.what())
+              << endmsg;
+      return StatusCode::FAILURE;
+    }
+    info() << fmt::format("Wrote the tracking geometry to '{}'", m_geometryOutputFile.value()) << endmsg;
   }
 
   // The calo-face surfaces are the very ones inserted into the calo volumes, so
