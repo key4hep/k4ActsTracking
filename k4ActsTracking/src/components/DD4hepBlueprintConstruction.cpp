@@ -1315,9 +1315,12 @@ namespace {
   /// envelope of the chamber, holding the straw surfaces of all its sense
   /// wires, see @c makeIDEADriftChamberWires.
   ///
-  /// The volume is navigated with a TryAll policy, which tests every wire at
-  /// each step: simple and certainly correct, but slow with ~56k wires. It is
-  /// the reference for a faster policy later.
+  /// The volume is navigated with a TryAll policy, which tests every wire and
+  /// is slow with ~56k wires. It is only reliable for straight tracks: the
+  /// Gen3 navigator resolves the candidates once, from the straight line at
+  /// volume entry, and TryAll never invalidates them, so curved tracks miss
+  /// wires once their sagitta reaches the wire radius (about 1 m of path for
+  /// p = 10 GeV in 2 T). It is the reference for a faster policy later.
   ///
   /// @param builder The Blueprint builder that drives the construction
   ///
