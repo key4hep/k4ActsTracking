@@ -29,14 +29,20 @@ add_subdirectory(unittests)
 # this branch (e.g. CKFTrackingAlg) are reported as "No factory available".
 # LD_PRELOADing the locally built module makes its factories register first;
 # PluginService keeps the first registration, so the local components win.
+# The Python configurables (Gaudi.Configurables) come from the <project>.confdb2
+# files found along LD_LIBRARY_PATH; Gaudi writes ours to CMAKE_BINARY_DIR, which
+# differs from PROJECT_BINARY_DIR when k4ActsTracking is built as a subproject,
+# so put it ahead of the environment's (stale) copy too.
 set(test_environment "\
 LD_PRELOAD=$<TARGET_FILE:k4ActsTrackingPlugins>;\
 LD_LIBRARY_PATH=\
 ${PROJECT_BINARY_DIR}:\
 ${PROJECT_BINARY_DIR}/${PROJECT_NAME}:\
+${CMAKE_BINARY_DIR}:\
 $ENV{LD_LIBRARY_PATH};\
 PYTHONPATH=\
 ${CMAKE_CURRENT_SOURCE_DIR}/options:\
+${PROJECT_SOURCE_DIR}/k4ActsTracking/python:\
 ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/genConfDir:\
 $ENV{PYTHONPATH};\
 GAUDI_PLUGIN_PATH=\
@@ -259,6 +265,63 @@ set_test_env(check_MAIA_Gen3_seedDeduplication_insideOut)
 set_tests_properties(check_MAIA_Gen3_seedDeduplication_insideOut PROPERTIES
   FIXTURES_REQUIRED "reco_maia_fixture;reco_maia_seeddedup_fixture")
 
+# Material pipeline: record -> map -> validate. Only checks that the steps run
+# and read each other's files.
+add_k4run_test(material_recording_MAIA_v0
+  OPTIONS_FILE ${PROJECT_SOURCE_DIR}/k4ActsTracking/options/material_recording.py
+  EXTRA_ARGS --compactFile=${_maia_compact}
+             --numTracks 500
+             --outputFile material_tracks_MAIA_v0.root
+  USE_TEST_ENV
+  FIXTURES_SETUP material_recording_maia_fixture
+)
+
+add_k4run_test(material_mapping_MAIA_v0
+  OPTIONS_FILE ${PROJECT_SOURCE_DIR}/k4ActsTracking/options/material_mapping.py
+  EXTRA_ARGS --compactFile=${_maia_compact}
+             --inputFiles material_tracks_MAIA_v0.root
+             --outputFile material_map_MAIA_v0.json
+  USE_TEST_ENV
+  FIXTURES_REQUIRED material_recording_maia_fixture
+  FIXTURES_SETUP material_mapping_maia_fixture
+)
+
+add_k4run_test(material_validation_MAIA_v0
+  OPTIONS_FILE ${PROJECT_SOURCE_DIR}/k4ActsTracking/options/material_validation.py
+  EXTRA_ARGS --compactFile=${_maia_compact}
+             --materialMapFile material_map_MAIA_v0.json
+             --inputFiles material_tracks_MAIA_v0.root
+             --outputFile propagated_material_tracks_MAIA_v0.root
+  USE_TEST_ENV
+  FIXTURES_REQUIRED material_mapping_maia_fixture
+)
+
+# ACTSDuplicateRemoval and GreedyAmbiguityResolutionAlg on the same synthetic tracks:
+# write -> remove duplicates / resolve -> check
+add_test(NAME write_ambiguity_resolution_tracks
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND python ${CMAKE_CURRENT_LIST_DIR}/scripts/ambiguity_resolution_tracks.py
+                 write ambiguity_resolution_input.edm4hep.root
+)
+set_tests_properties(write_ambiguity_resolution_tracks PROPERTIES FIXTURES_SETUP ambiguity_resolution_input_fixture)
+
+add_k4run_test(ambiguity_resolution
+  OPTIONS_FILE ${CMAKE_CURRENT_LIST_DIR}/options/ambiguity_resolution.py
+  EXTRA_ARGS --IOSvc.Input ambiguity_resolution_input.edm4hep.root
+             --IOSvc.Output ambiguity_resolution_output.edm4hep.root
+  USE_TEST_ENV
+  FIXTURES_REQUIRED ambiguity_resolution_input_fixture
+  FIXTURES_SETUP ambiguity_resolution_fixture
+)
+
+add_test(NAME check_ambiguity_resolution
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND python ${CMAKE_CURRENT_LIST_DIR}/scripts/ambiguity_resolution_tracks.py
+                 check ambiguity_resolution_output.edm4hep.root
+)
+set_tests_properties(check_ambiguity_resolution PROPERTIES FIXTURES_REQUIRED ambiguity_resolution_fixture)
+
+
 
 # === LUXE chain (self-contained: particle gun + digitization + CKF) ===
 #
@@ -339,11 +402,20 @@ add_k4run_test(ckf_tracking_CLD_o2_v08
   WORKING_DIRECTORY ${_cld_dir}
   OPTIONS_FILE ${CMAKE_CURRENT_LIST_DIR}/options/CLD_CKFTracking.py
   EXTRA_ARGS --compactFile ${_cld_compact}
+             --materialMapFile ${PROJECT_BINARY_DIR}/data/CLD_o2_v08_gen3_material_map.json.zst
              --IOSvc.Input particle_gun_CLD_o2_v08_REC.edm4hep.root
              --IOSvc.Output particle_gun_CLD_o2_v08_CKFTracks.edm4hep.root
   USE_TEST_ENV
   FIXTURES_REQUIRED reco_CLD_fixture
+  FIXTURES_SETUP ckf_CLD_fixture
 )
+
+add_test(NAME check_ckf_tracking_CLD_o2_v08
+  WORKING_DIRECTORY ${_cld_dir}
+  COMMAND python ${CMAKE_CURRENT_LIST_DIR}/scripts/multipass_check_tracks.py
+                 particle_gun_CLD_o2_v08_CKFTracks.edm4hep.root
+)
+set_tests_properties(check_ckf_tracking_CLD_o2_v08 PROPERTIES FIXTURES_REQUIRED ckf_CLD_fixture)
 
 add_k4run_test(vertexing_CLD_o2_v08
   WORKING_DIRECTORY ${_cld_dir}

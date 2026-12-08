@@ -83,6 +83,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -124,14 +125,32 @@ std::optional<Acts::BoundTrackParameters> estimateStraightLineSeedParameters(
   Acts::BoundVector params = Acts::BoundVector::Zero();
   params[Acts::eBoundLoc0] = (*local)[0];
   params[Acts::eBoundLoc1] = (*local)[1];
-  params[Acts::eBoundPhi] = Acts::VectorHelpers::phi(dir);
-  params[Acts::eBoundTheta] = Acts::VectorHelpers::theta(dir);
+  params[Acts::eBoundDir0] = Acts::VectorHelpers::phi(dir);
+  params[Acts::eBoundDir1] = Acts::VectorHelpers::theta(dir);
   params[Acts::eBoundQOverP] = 1.0 / nominalP; // charge sign is irrelevant at B = 0
   params[Acts::eBoundTime] = ACTSTracking::hitTime(startHit, betaHypothesis);
 
   Acts::BoundMatrix cov =
       ACTSTracking::makeInitialCovariance(nominalP, errPos, errPhi, errLambda, errRelP, errTime, errQOverP);
   return Acts::BoundTrackParameters(startSurface.getSharedPtr(), params, cov, Acts::ParticleHypothesis::pion());
+}
+
+/// True if @p pred holds for an element of @p sorted (ordered in phi) with phi
+/// in [lo, hi]. The range may extend beyond +-pi, in which case it wraps around.
+template <class T, class Pred>
+bool anyInPhiRange(const std::vector<T>& sorted, double lo, double hi, Pred pred) {
+  constexpr double pi = std::numbers::pi;
+  auto scan = [&](double from, double to) {
+    for (auto it = std::ranges::lower_bound(sorted, static_cast<float>(from), {}, &T::phi);
+         it != sorted.end() && it->phi <= to; ++it) {
+      if (pred(*it)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return scan(std::max(lo, -pi), std::min(hi, pi)) || (lo < -pi && scan(lo + 2 * pi, pi)) ||
+         (hi > pi && scan(-pi, hi - 2 * pi));
 }
 } // namespace
 
@@ -168,18 +187,31 @@ private:
     float varR, varZ;
     float t, varT;
     ACTSTracking::SourceLink sourceLink;
+    float sigma = 0.f;         ///< position resolution (largest local direction)
+    int miniDoubletLayer = -1; ///< index into MiniDoublet_Layers, -1 if not required
   };
 
+  /// Hit on a partner sensor of a mini-doublet layer.
+  struct MiniDoubletPartner {
+    float r, phi, z, sigma;
+  };
+
+  /// Remove the seeding space points on mini-doublet layers that have no
+  /// compatible hit on the partner sensor (see MiniDoublet_Layers).
+  void filterMiniDoublets(std::vector<SeedInput>& seedInputs, std::vector<std::vector<MiniDoubletPartner>>& partners,
+                          float bFieldInZ) const;
+
   /// Convert the seeds found by the triplet seeder into ACTS bound track
-  /// parameters and create the corresponding edm4hep seed tracks. The space
-  /// point indices stored in @p seeds reference @p spacePoints. The measurement
-  /// indices of each converted seed go to @p seedMeasurements, parallel to the
-  /// returned parameters.
+  /// parameters. The space point indices stored in @p seeds reference
+  /// @p spacePoints. The measurement indices and the edm4hep seed track (state
+  /// + hits, written after the CKF so deduplicated seeds can be left out) of
+  /// each converted seed go to @p seedMeasurements and @p seedTracks, parallel
+  /// to the returned parameters.
   std::vector<Acts::BoundTrackParameters>
   seedsToParameters(const Acts::SeedContainer& seeds, const Acts::SpacePointContainer& spacePoints,
-                    const ACTSTracking::HitContainer& hits, edm4hep::TrackCollection& seedCollection,
-                    Acts::MagneticFieldProvider::Cache& magCache,
-                    std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements) const;
+                    const ACTSTracking::HitContainer& hits, Acts::MagneticFieldProvider::Cache& magCache,
+                    std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements,
+                    std::vector<ACTSTracking::PendingSeedTrack>& seedTracks) const;
 
   /// Straight-line telescope seeding for field-free planar geometries (e.g.
   /// LUXE). Groups the seed-selected space points into layers along z, forms
@@ -261,6 +293,10 @@ private:
                                                        "Minimum dR between reference and inner hits in a seed."};
   Gaudi::Property<float> m_seedFinding_deltaRMaxBottom{this, "SeedFinding_DeltaRMaxBottom", 0.f,
                                                        "Maximum dR between reference and inner hits in a seed."};
+  Gaudi::Property<float> m_seedFinding_deltaZMax{
+      this, "SeedFinding_DeltaZMax", 0.f,
+      "Maximum |dz| between the hits of a seed doublet [mm] (ACTS DoubletSeedFinder deltaZMin/Max = -/+ this); "
+      "<= 0 disables the cut."};
   Gaudi::Property<float> m_seedFinding_collisionRegion{this, "SeedFinding_CollisionRegion", 75.0,
                                                        "Half-size of the collision region along z."};
   Gaudi::Property<float> m_seedFinding_zMax{this, "SeedFinding_ZMax", 600.0, "Maximum |z| of hits to consider."};
@@ -268,6 +304,9 @@ private:
                                                        "Number of sigmas allowed in scattering angle."};
   Gaudi::Property<float> m_seedFinding_radLengthPerSeed{this, "SeedFinding_RadLengthPerSeed", 0.1,
                                                         "Average radiation length per seed."};
+  Gaudi::Property<float> m_seedFinding_spacePointVarianceScale{
+      this, "SeedFinding_SpacePointVarianceScale", 1.0,
+      "Factor applied to the seeding space point variances (rho, z), k^2 for a k sigma slope compatibility."};
   Gaudi::Property<float> m_seedFinding_minPt{this, "SeedFinding_MinPt", 500.0, "Minimum pT of tracks to seed [MeV]."};
   Gaudi::Property<float> m_seedFinding_impactMax{this, "SeedFinding_ImpactMax", 3.0,
                                                  "Maximum d0 of tracks to seed [mm]."};
@@ -450,6 +489,9 @@ private:
                                     "Drop a branch with |pT| (GeV) below this; <=0 disables."};
   Gaudi::Property<int> m_bsPtMinMeasurements{this, "BranchStopper_PtMinMeasurements", 3,
                                              "Minimum measurements before the pT branch stop is applied."};
+
+  Gaudi::Property<int> m_tsMinMeasurements{this, "TrackSelector_MinMeasurements", -1,
+                                           "Acts::TrackSelector: minimum measurements per track (< 0: no selection)."};
   ///@}
 
   /// @name Seed deduplication (ACTS Examples' seedDeduplication)
@@ -458,7 +500,8 @@ private:
       this, "SeedDeduplication", false,
       "Skip the CKF for a seed whose three hits are all on a track already found from an earlier seed. Acts on the "
       "seeds of one CKF task: the whole event with NumThreads = 1, otherwise each of a fixed set of contiguous "
-      "blocks of seeding-grid groups (about one per thread), so the result depends on NumThreads."};
+      "blocks of seeding-grid groups (about one per thread), so the result depends on NumThreads. Skipped seeds are "
+      "not written to OutputSeedCollection."};
   Gaudi::Property<unsigned int> m_seedDeduplicationMinMeasurements{
       this, "SeedDeduplication_MinMeasurements", 0,
       "Only tracks with at least this many measurements mark seeds as covered; 0 = every output track."};
@@ -474,6 +517,22 @@ private:
       "Multiple entries are OR-ed together. Omitted fields act as wildcards."};
   ///@}
 
+  /// @name Mini-doublets on double layers
+  ///@{
+  Gaudi::Property<std::vector<std::string>> m_miniDoubletLayers{
+      this, "MiniDoublet_Layers", m_default_empty_vec,
+      "Double layers on which seeding space points need a partner hit. Each entry is "
+      "\"<seeding sensors>;<partner sensors>\", both in the SeedingSensorsCellIDs syntax. A seeding space point on "
+      "the first sensors is kept only if a hit on the second sensors forms a mini-doublet with it. Empty: no "
+      "requirement."};
+  Gaudi::Property<float> m_miniDoubletPtMin{this, "MiniDoublet_PtMin", 1.0,
+                                            "Minimum pT of a mini-doublet, from its azimuthal offset [GeV]."};
+  Gaudi::Property<float> m_miniDoubletZ0Max{this, "MiniDoublet_Z0Max", 6.0,
+                                            "Maximum |z0| of the straight line through a mini-doublet [mm]."};
+  Gaudi::Property<float> m_miniDoubletNSigma{this, "MiniDoublet_NSigma", 3.0,
+                                             "Hit resolution tolerance of the mini-doublet windows, in sigmas."};
+  ///@}
+
   /// @name Multi-threading
   ///@{
   Gaudi::Property<int> m_numThreads{this, "NumThreads", 1, "Number of threads for internal TBB parallelism."};
@@ -482,8 +541,22 @@ private:
   SmartIF<IActsGeoSvc> m_actsGeoSvc;
 
   k4ActsTracking::CellIDSelector m_seedSelector{};
+  /// (seeding sensors, partner sensors) per MiniDoublet_Layers entry
+  std::vector<std::pair<k4ActsTracking::CellIDSelector, k4ActsTracking::CellIDSelector>> m_miniDoubletSelectors{};
+  mutable std::atomic<std::size_t> m_nMiniDoubletCandidates{0};
+  mutable std::atomic<std::size_t> m_nMiniDoubletKept{0};
 
   std::vector<std::pair<k4ActsTracking::CellIDSelector, double>> m_hitTimeResolutionSelectors{};
+
+  /// Acts::TrackSelector configuration from TrackSelector_MinMeasurements, if set.
+  std::optional<Acts::TrackSelector::Config> makeTrackSelectorConfig() const {
+    if (m_tsMinMeasurements < 0) {
+      return std::nullopt;
+    }
+    Acts::TrackSelector::Config cfg;
+    cfg.minMeasurements = m_tsMinMeasurements;
+    return cfg;
+  }
 
   bool usesHitTimeResolutions() const {
     return m_useHitTimeInCKF || m_seedFinding_doubletTimeCutNSigma > 0.0f || m_seedFinding_tripletTimeChi2Max > 0.0f;
@@ -533,6 +606,18 @@ StatusCode CKFTrackingAlg::initialize() {
 
   m_seedSelector =
       k4ActsTracking::CellIDSelector(m_actsGeoSvc->cellIDEncodingString(), m_seedingSensorsCellIDs.value());
+
+  m_miniDoubletSelectors.reserve(m_miniDoubletLayers.value().size());
+  for (const std::string& entry : m_miniDoubletLayers.value()) {
+    const auto sep = entry.find(';');
+    if (sep == std::string::npos || entry.find(';', sep + 1) != std::string::npos) {
+      error() << "MiniDoublet_Layers entry '" << entry << "' must be \"<seeding sensors>;<partner sensors>\"" << endmsg;
+      return StatusCode::FAILURE;
+    }
+    const std::string& enc = m_actsGeoSvc->cellIDEncodingString();
+    m_miniDoubletSelectors.emplace_back(k4ActsTracking::CellIDSelector(enc, {entry.substr(0, sep)}),
+                                        k4ActsTracking::CellIDSelector(enc, {entry.substr(sep + 1)}));
+  }
 
   if (m_seedingMode.value() != "Cylindrical" && m_seedingMode.value() != "Telescope") {
     error() << "Unknown SeedingMode '" << m_seedingMode.value() << "'; expected \"Cylindrical\" or \"Telescope\"."
@@ -631,16 +716,23 @@ StatusCode CKFTrackingAlg::initialize() {
                                          .twoWayInflateCovarianceFactor = m_twoWayInflateCovarianceFactor,
                                          .seedDeduplication = m_seedDeduplication,
                                          .seedDeduplicationMinMeasurements = m_seedDeduplicationMinMeasurements,
-                                         .referenceSurface = referenceSurface});
+                                         .referenceSurface = referenceSurface,
+                                         .trackSelector = makeTrackSelectorConfig()});
 
   return StatusCode::SUCCESS;
 }
 
 StatusCode CKFTrackingAlg::finalize() {
+  if (!m_miniDoubletSelectors.empty()) {
+    const std::size_t n = m_nMiniDoubletCandidates.load();
+    info() << fmt::format("Mini-doublets: kept {} of {} seeding space points on double layers ({:.1f}%)",
+                          m_nMiniDoubletKept.load(), n, n > 0 ? 100.0 * m_nMiniDoubletKept.load() / n : 0.0)
+           << endmsg;
+  }
   if (m_extrapolateToCalo) {
     info() << m_caloMonitor.summary() << endmsg;
   }
-  if (m_seedDeduplication) {
+  if (m_seedDeduplication && m_ckfRunner) {
     info() << m_ckfRunner->seedDeduplicationSummary() << endmsg;
   }
   if (m_doTwoWayCKF && m_ckfRunner) {
@@ -663,6 +755,7 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   ACTSTracking::MeasurementContainer measurements;
   ACTSTracking::HitContainer hits;
   std::vector<SeedInput> seedInputs;
+  std::vector<std::vector<MiniDoubletPartner>> miniDoubletPartners(m_miniDoubletSelectors.size());
 
   // Build measurements + source links for all hits (shared with the other CKF
   // algorithms); for seed-selected surfaces also record a seeding space point
@@ -671,7 +764,21 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
       *this, *m_actsGeoSvc, geoCtx, trackerHitCollection, measurements, sourceLinks, hits, m_numThreads.value(),
       [&](const edm4hep::TrackerHitPlane& hit, const ACTSTracking::SourceLink& sourceLink,
           const Acts::Vector3& globalPos, const Acts::Surface& surface, const Acts::SquareMatrix2& localCov) {
-        if (!m_seedSelector.accept(hit.getCellID())) {
+        const auto cellID = hit.getCellID();
+        const float sigma = static_cast<float>(std::sqrt(std::max(localCov(0, 0), localCov(1, 1))));
+        int miniDoubletLayer = -1;
+        for (std::size_t k = 0; k < m_miniDoubletSelectors.size(); ++k) {
+          if (miniDoubletLayer < 0 && m_miniDoubletSelectors[k].first.accept(cellID)) {
+            miniDoubletLayer = static_cast<int>(k);
+          }
+          if (m_miniDoubletSelectors[k].second.accept(cellID)) {
+            const float px = static_cast<float>(globalPos[Acts::ePos0]);
+            const float py = static_cast<float>(globalPos[Acts::ePos1]);
+            miniDoubletPartners[k].push_back(
+                {std::hypot(px, py), std::atan2(py, px), static_cast<float>(globalPos[Acts::ePos2]), sigma});
+          }
+        }
+        if (!m_seedSelector.accept(cellID)) {
           return;
         }
         Acts::RotationMatrix3 rotLocalToGlobal = surface.referenceFrame(geoCtx, globalPos, {0, 0, 0});
@@ -679,7 +786,7 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
         // Jacobian from global (x,y,z) to (rho, z)
         double x = globalPos[Acts::ePos0];
         double y = globalPos[Acts::ePos1];
-        double scale = 2 / std::hypot(x, y);
+        double scale = 1 / std::hypot(x, y);
         Acts::Matrix<2, 3> jacXyzToRhoZ = Acts::Matrix<2, 3>::Zero();
         jacXyzToRhoZ(0, Acts::ePos0) = scale * x;
         jacXyzToRhoZ(0, Acts::ePos1) = scale * y;
@@ -693,13 +800,15 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
         sp.z = static_cast<float>(globalPos[Acts::ePos2]);
         sp.r = std::hypot(sp.x, sp.y);
         sp.phi = std::atan2(sp.y, sp.x);
-        sp.varR = static_cast<float>(var[0]);
-        sp.varZ = static_cast<float>(var[1]);
+        sp.varR = static_cast<float>(m_seedFinding_spacePointVarianceScale * var[0]);
+        sp.varZ = static_cast<float>(m_seedFinding_spacePointVarianceScale * var[1]);
         sp.t = static_cast<float>(ACTSTracking::hitTime(hit, m_timeBetaHypothesis.value()));
         sp.varT = usesHitTimeResolutions()
                       ? static_cast<float>(std::pow(hitTimeResolutionFor(hit) * Acts::UnitConstants::ns, 2))
                       : 0.f;
         sp.sourceLink = sourceLink;
+        sp.sigma = sigma;
+        sp.miniDoubletLayer = miniDoubletLayer;
         seedInputs.push_back(sp);
       },
       m_useHitTimeInCKF.value(), [this](const edm4hep::TrackerHitPlane& hit) { return hitTimeResolutionFor(hit); },
@@ -722,6 +831,9 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   static const Acts::Vector3 zeropos(0, 0, 0);
 
   const float bFieldInZ = (*m_actsGeoSvc->magneticField()->getField(zeropos, magCache))[2];
+  if (!m_miniDoubletSelectors.empty()) {
+    filterMiniDoublets(seedInputs, miniDoubletPartners, bFieldInZ);
+  }
   const float cotThetaMax = 7.40627f; // ~2.7 η
   const float minPt = m_seedFinding_minPt * Acts::UnitConstants::MeV;
   const float impactMax = m_seedFinding_impactMax * Acts::UnitConstants::mm;
@@ -736,7 +848,10 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   gridCfg.rMax = m_seedFinding_rMax;
   gridCfg.zMin = -m_seedFinding_zMax;
   gridCfg.zMax = m_seedFinding_zMax;
-  gridCfg.deltaRMax = m_seedFinding_deltaRMax;
+  // The phi (and default z) bins must span the largest doublet dR, else top or
+  // bottom candidates beyond DeltaRMax land outside the neighbouring bins.
+  gridCfg.deltaRMax = std::max(
+      {m_seedFinding_deltaRMax.value(), m_seedFinding_deltaRMaxTop.value(), m_seedFinding_deltaRMaxBottom.value()});
   gridCfg.cotThetaMax = cotThetaMax;
   gridCfg.impactMax = impactMax;
   gridCfg.bFieldInZ = bFieldInZ;
@@ -829,6 +944,10 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
   bottomFinderCfg.cotThetaMax = cotThetaMax;
   bottomFinderCfg.minPt = minPt;
   bottomFinderCfg.interactionPointCut = m_seedFinding_interactionPointCut;
+  if (m_seedFinding_deltaZMax > 0.0f) {
+    bottomFinderCfg.deltaZMin = -m_seedFinding_deltaZMax;
+    bottomFinderCfg.deltaZMax = m_seedFinding_deltaZMax;
+  }
   if (m_seedFinding_doubletTimeCutNSigma > 0.0f) {
     bottomFinderCfg.useTime = true;
     bottomFinderCfg.timeCutNSigma = m_seedFinding_doubletTimeCutNSigma;
@@ -964,14 +1083,17 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
 
     // Convert this task's seeds into bound track parameters and seed tracks.
     std::vector<ACTSTracking::SeedMeasurements> seedMeasurements;
+    std::vector<ACTSTracking::PendingSeedTrack> seedTracks;
     std::vector<Acts::BoundTrackParameters> paramseeds =
-        seedsToParameters(seeds, spacePoints, hits, seedCollection, localMagCache, seedMeasurements);
+        seedsToParameters(seeds, spacePoints, hits, localMagCache, seedMeasurements, seedTracks);
 
-    if (!m_runCKF)
-      return;
-
-    m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, localMagCache, trackCollection,
-                            m_trackMutex, &m_caloMonitor, &seedMeasurements);
+    // Seeds skipped by seed deduplication are not written to the seed collection.
+    std::vector<char> seedSkipped;
+    if (m_runCKF) {
+      m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, localMagCache, trackCollection,
+                              m_trackMutex, &m_caloMonitor, &seedMeasurements, &seedSkipped);
+    }
+    ACTSTracking::appendSeedTracks(seedCollection, m_seedMutex, seedTracks, seedSkipped);
   };
 
   tbb::task_arena arena(m_numThreads.value());
@@ -1000,14 +1122,15 @@ CKFTrackingAlg::operator()(const edm4hep::TrackerHitPlaneCollection& trackerHitC
 
 std::vector<Acts::BoundTrackParameters>
 CKFTrackingAlg::seedsToParameters(const Acts::SeedContainer& seeds, const Acts::SpacePointContainer& spacePoints,
-                                  const ACTSTracking::HitContainer& hits, edm4hep::TrackCollection& seedCollection,
-                                  Acts::MagneticFieldProvider::Cache& magCache,
-                                  std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements) const {
+                                  const ACTSTracking::HitContainer& hits, Acts::MagneticFieldProvider::Cache& magCache,
+                                  std::vector<ACTSTracking::SeedMeasurements>& seedMeasurements,
+                                  std::vector<ACTSTracking::PendingSeedTrack>& seedTracks) const {
   const Acts::GeometryContext geoCtx = Acts::GeometryContext::dangerouslyDefaultConstruct();
 
   std::vector<Acts::BoundTrackParameters> paramseeds;
   paramseeds.reserve(seeds.size());
   seedMeasurements.reserve(seeds.size());
+  seedTracks.reserve(seeds.size());
 
   auto position = [](const Acts::ConstSpacePointProxy& sp) {
     return Acts::Vector3(sp.xy()[0], sp.xy()[1], sp.zr()[0]);
@@ -1053,15 +1176,74 @@ CKFTrackingAlg::seedsToParameters(const Acts::SeedContainer& seeds, const Acts::
                                                            m_propagateBackward ? edm4hep::TrackState::AtLastHit
                                                                                : edm4hep::TrackState::AtFirstHit);
 
-    ACTSTracking::appendSeedTrack(seedCollection, m_seedMutex, seedTrackState,
-                                  std::array{hits[sourceLinkOf(bottomSp).index()], hits[sourceLinkOf(middleSp).index()],
-                                             hits[sourceLinkOf(topSp).index()]});
+    seedTracks.push_back({seedTrackState,
+                          {hits[sourceLinkOf(bottomSp).index()], hits[sourceLinkOf(middleSp).index()],
+                           hits[sourceLinkOf(topSp).index()]}});
 
     debug() << "Seed Parameters" << std::endl << *paramseed << endmsg;
   }
 
   debug() << "Seeds found: " << paramseeds.size() << endmsg;
   return paramseeds;
+}
+
+void CKFTrackingAlg::filterMiniDoublets(std::vector<SeedInput>& seedInputs,
+                                        std::vector<std::vector<MiniDoubletPartner>>& partners, float bFieldInZ) const {
+  // Helix through the IP: radius R = pT / B, and between transverse radii r1, r2
+  // the azimuth changes by |dphi| ~ |r2 - r1| / (2 R). A pT > PtMin pair has
+  // |dphi| <= |r2 - r1| * B / (2 PtMin). The straight line through both hits in
+  // r-z must point to |z0| < Z0Max.
+  const double ptMin = m_miniDoubletPtMin * Acts::UnitConstants::GeV;
+  const double halfCurvMax = std::abs(bFieldInZ) / (2 * ptMin);
+  const double z0Max = m_miniDoubletZ0Max * Acts::UnitConstants::mm;
+  const double nSigma = m_miniDoubletNSigma;
+  // Pairs closer than this in r give no usable z0.
+  constexpr double kMinDeltaR = 1 * Acts::UnitConstants::um;
+  // Generous bound on |r2 - r1| within a double layer, only used to size the phi search window.
+  constexpr double kMaxDeltaRFraction = 0.25;
+  constexpr double kMaxDeltaROffset = 5 * Acts::UnitConstants::mm;
+
+  for (auto& layer : partners) {
+    std::ranges::sort(layer, {}, &MiniDoubletPartner::phi);
+  }
+
+  auto compatible = [&](const SeedInput& sp, const MiniDoubletPartner& o) {
+    const double dr = o.r - sp.r;
+    const double sigma2 = std::hypot(sp.sigma, o.sigma);
+    if (std::abs(dr) < kMinDeltaR) {
+      return false;
+    }
+    const double z0 = sp.z - sp.r * (o.z - sp.z) / dr;
+    if (std::abs(z0) > z0Max + nSigma * sigma2 * sp.r / std::abs(dr)) {
+      return false;
+    }
+    const double dphi = std::remainder(o.phi - sp.phi, 2 * std::numbers::pi);
+    return std::abs(dphi) <= std::abs(dr) * halfCurvMax + nSigma * sigma2 / sp.r;
+  };
+
+  std::size_t nCandidates = 0;
+  auto hasPartner = [&](const SeedInput& sp) {
+    const double maxDr = kMaxDeltaRFraction * sp.r + kMaxDeltaROffset;
+    const double window = maxDr * halfCurvMax + nSigma * 2 * sp.sigma / sp.r;
+    return anyInPhiRange(partners[sp.miniDoubletLayer], sp.phi - window, sp.phi + window,
+                         [&](const MiniDoubletPartner& o) { return compatible(sp, o); });
+  };
+
+  std::erase_if(seedInputs, [&](const SeedInput& sp) {
+    if (sp.miniDoubletLayer < 0) {
+      return false;
+    }
+    ++nCandidates;
+    return !hasPartner(sp);
+  });
+  std::size_t nKept = 0;
+  for (const SeedInput& sp : seedInputs) {
+    nKept += sp.miniDoubletLayer >= 0;
+  }
+  m_nMiniDoubletCandidates += nCandidates;
+  m_nMiniDoubletKept += nKept;
+  debug() << fmt::format("Mini-doublets: kept {} of {} seeding space points on double layers", nKept, nCandidates)
+          << endmsg;
 }
 
 void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInputs,
@@ -1105,6 +1287,7 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
 
   std::vector<Acts::BoundTrackParameters> paramseeds;
   std::vector<ACTSTracking::SeedMeasurements> seedMeasurements;
+  std::vector<ACTSTracking::PendingSeedTrack> seedTracks;
 
   // -------------------------------------------------------------------------
   // 2. Form straight-line triplets over consecutive layer triplets. For each
@@ -1166,9 +1349,9 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
         auto seedTrackState = ACTSTracking::makeSeedTrackState(*this, *m_actsGeoSvc, geoCtx, *paramseed, magCache,
                                                                m_propagateBackward ? edm4hep::TrackState::AtLastHit
                                                                                    : edm4hep::TrackState::AtFirstHit);
-        ACTSTracking::appendSeedTrack(seedCollection, m_seedMutex, seedTrackState,
-                                      std::array{hits[bottomSL.index()], hits[seedInputs[bestMid].sourceLink.index()],
-                                                 hits[seedInputs[ti].sourceLink.index()]});
+        seedTracks.push_back({seedTrackState,
+                              {hits[bottomSL.index()], hits[seedInputs[bestMid].sourceLink.index()],
+                               hits[seedInputs[ti].sourceLink.index()]}});
       }
     }
   }
@@ -1176,12 +1359,13 @@ void CKFTrackingAlg::runTelescopeSeeding(const std::vector<SeedInput>& seedInput
   debug() << "Telescope seeding: found " << paramseeds.size() << " seeds across " << layers.size() << " layers."
           << endmsg;
 
-  if (!m_runCKF) {
-    return;
+  // Seeds skipped by seed deduplication are not written to the seed collection.
+  std::vector<char> seedSkipped;
+  if (m_runCKF) {
+    m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, magCache, trackCollection, m_trackMutex,
+                            &m_caloMonitor, &seedMeasurements, &seedSkipped);
   }
-
-  m_ckfRunner->findTracks(*this, measurements, sourceLinks, hits, paramseeds, magCache, trackCollection, m_trackMutex,
-                          &m_caloMonitor, &seedMeasurements);
+  ACTSTracking::appendSeedTracks(seedCollection, m_seedMutex, seedTracks, seedSkipped);
 }
 
 DECLARE_COMPONENT(CKFTrackingAlg);

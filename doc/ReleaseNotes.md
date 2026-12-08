@@ -1,3 +1,131 @@
+# v00-08
+
+* 2026-11-30 Jackson Carl Burzynski ([PR#167](https://github.com/key4hep/k4ActsTracking/pull/167))
+  - Add an optional mini-doublet requirement for seeding space points on double layers (`MiniDoublet_Layers`)
+
+* 2026-11-27 Jackson Carl Burzynski ([PR#166](https://github.com/key4hep/k4ActsTracking/pull/166))
+  - Select CKF measurements before creating track states
+
+* 2026-11-26 Joshua Beirer ([PR#157](https://github.com/key4hep/k4ActsTracking/pull/157))
+  - New `UnusedHitsAlg` (the hits not used by a set of track collections, as a subset collection) and `SplitTrackRemovalAlg` (drops tracks whose parameters at the IP match an already kept track).
+  - `make_multipass_tracking` in `test/options/_ckf_helpers.py`. `CLD_CKFTracking.py` now runs five CKF passes tuned on CLD_o2_v08. New ctest `check_ckf_tracking_CLD_o2_v08` on its output.
+
+* 2026-11-25 Joshua Beirer ([PR#165](https://github.com/key4hep/k4ActsTracking/pull/165))
+  - CLD_Vertexing.py: remove the CLD track-uncertainty calibration, no longer needed with iLCSoft/MarlinTrk#31.
+
+* 2026-11-25 Joshua Beirer ([PR#156](https://github.com/key4hep/k4ActsTracking/pull/156))
+  - New `GreedyAmbiguityResolutionAlg`: ACTS' `GreedyAmbiguityResolution` on an edm4hep track collection. The output is a subset collection.
+
+* 2026-11-24 Thomas Madlener ([PR#176](https://github.com/key4hep/k4ActsTracking/pull/176))
+  - Split the step that checks for deprecation warnings in the CI build against ACTS master into a separate job to facilitate PR review.
+
+* 2026-11-24 Joshua Beirer ([PR#164](https://github.com/key4hep/k4ActsTracking/pull/164))
+  - VertexFindingAlg: convert the input track states with the public `EDM4hepUtil::readTrackState` instead of the `detail::` functions.
+  - Require Acts >= 48.5.0 (or main) in CMake: `Acts/Material/IAssignmentFinder.hpp` (acts-project/acts#6331, used since #145) and `EDM4hepUtil::readTrackState` (acts-project/acts#6369).
+
+* 2026-11-24 Jackson Carl Burzynski ([PR#163](https://github.com/key4hep/k4ActsTracking/pull/163))
+  - Fix the seeding space point rho variance and add `SeedFinding_SpacePointVarianceScale`
+
+* 2026-11-24 Federico Meloni ([PR#162](https://github.com/key4hep/k4ActsTracking/pull/162))
+  - `GNNTrackFinder`: add the `WalkBestPredecessor` option to `"cc-and-walk"` track building. When it is on, the walk follows an edge only if it is the best-scoring incoming edge into its target among the unused hits (acorn's `bestpred_walk`).
+  - `GNNTrackFinder`: add the `MinMeanEdgeScore` option to `"cc-and-walk"` track building. It drops candidates whose mean internal edge score is below the threshold (acorn's `min_track_score`).
+  - The new options are documented in `GNNTrackFinding/README.md`.
+
+* 2026-11-24 Leonhard Reichenbach ([PR#154](https://github.com/key4hep/k4ActsTracking/pull/154))
+  - The first barrel layer of a regular tracker (the outer trackers of CLD and MAIA) gets its own material receiver: a gap volume below it keeps its inner face at its sensors. Before, its layer volume reached down to the inner-tracker container and the material of its modules was mapped onto the inner-tracker outer cylinder, 290 mm (CLD) / 200 mm (MAIA) before the hits. 39 receivers instead of 38 for CLD, 52 instead of 51 for MAIA_v0 (43 for MuSIC_v2); **the CLD map is regenerated and has to be uploaded, the MAIA map has to be regenerated** (the committed one no longer loads).
+
+* 2026-11-24 Joshua Beirer ([PR#151](https://github.com/key4hep/k4ActsTracking/pull/151))
+  - Take the sensitive DetElements as sensors in the blueprint layouts that select sensors by name (CLD, ILD_FCCee). In CLD's endcaps the name pattern matched the passive module instead of the silicon, so the surfaces sat 0.43 mm (vertex) / 1.85 mm (inner and outer tracker) away from the silicon and all endcap hits were dropped from tracking.
+
+* 2026-11-24 Joshua Beirer ([PR#147](https://github.com/key4hep/k4ActsTracking/pull/147))
+  - `MaterialMappingAlg` writes and `ActsGeoSvc` reads JSON material maps in ACTS' versioned material format (`TrackingGeometryMaterialJsonConverter`) instead of the deprecated legacy format (acts-project/acts#6327). Requires ACTS >= v48.1.0. Old JSON maps have to be converted with `ActsMaterialMapMigrate <input> <output>` or regenerated; ROOT maps are unchanged.
+
+* 2026-11-24 Joshua Beirer ([PR#144](https://github.com/key4hep/k4ActsTracking/pull/144))
+  - Endcap layer stacks now give the gap between two layers to the layer closer to the IP on both sides (`First` on +z, `Second` on −z). Before, −z also used `First`, which put each −z material receiver just behind the previous disc instead of just in front of its own. **Existing material maps put the −z material on the wrong receivers and need to be regenerated.**
+
+* 2026-11-24 Leonhard Reichenbach ([PR#143](https://github.com/key4hep/k4ActsTracking/pull/143))
+  - Add material for CLD (`CLD_o2_v07`/`v08`, which share a blueprint) so CKF tracking sees realistic material.
+
+* 2026-11-23 Juan Miguel Carceller ([PR#169](https://github.com/key4hep/k4ActsTracking/pull/169))
+  - Fix seed hit matching in CKFTrackingFromSeedsAlg and GNNTrackFinder when hits come from multiple collections created in the same job.
+
+* 2026-11-20 Juan Miguel Carceller ([PR#171](https://github.com/key4hep/k4ActsTracking/pull/171))
+  - Use the single-actor propagator API. k4ActsTracking now requires an ACTS version that includes acts-project/acts#6410.
+
+* 2026-11-19 Joshua Beirer ([PR#153](https://github.com/key4hep/k4ActsTracking/pull/153))
+  - `ACTSDuplicateRemoval` no longer keeps two equal tracks (more than half of the hits of the shorter one shared). A track is now dropped if an equal kept track is at least as good, and otherwise replaces all equal kept tracks.
+
+* 2026-11-18 Juan Miguel Carceller ([PR#159](https://github.com/key4hep/k4ActsTracking/pull/159))
+  - Put the file-local helpers in `DD4hepBlueprintConstruction.cpp` and `ACTSDuplicateRemoval.cxx` in unnamed namespaces so that they are not exported.
+
+* 2026-11-18 Joshua Beirer ([PR#155](https://github.com/key4hep/k4ActsTracking/pull/155))
+  - `CKFTrackingAlg`: new property `TrackSelector_MinMeasurements`. Tracks with fewer measurements are dropped after the extrapolation to the reference surface (`Acts::TrackSelector`). Off by default.
+
+* 2026-11-18 Joshua Beirer ([PR#152](https://github.com/key4hep/k4ActsTracking/pull/152))
+  - Include the material between the innermost hit and the reference surface (e.g. the beam pipe) when the CKF tracks are extrapolated to the IP. Before, the AtIP covariance missed it and the d0/z0 uncertainties of low-momentum tracks were too small.
+
+* 2026-11-17 Juan Miguel Carceller ([PR#160](https://github.com/key4hep/k4ActsTracking/pull/160))
+  - Fix vertex linearizer configuration with Acts master while retaining compatibility with older Acts versions.
+
+# v00-07
+
+* 2026-11-13 Juan Miguel Carceller ([PR#150](https://github.com/key4hep/k4ActsTracking/pull/150))
+  - Fix MAIA two-way tracking checks crashing when EDM4hep already loads the vector utilities.
+
+* 2026-11-13 Juan Miguel Carceller ([PR#149](https://github.com/key4hep/k4ActsTracking/pull/149))
+  - Fail ACTS master CI on k4ActsTracking deprecation and preprocessor warnings after building and testing, while keeping ACTS build warnings non-fatal.
+
+* 2026-11-10 Juan Miguel Carceller ([PR#146](https://github.com/key4hep/k4ActsTracking/pull/146))
+  - Use C++23 for ACTS master and k4ActsTracking in the ACTS master workflow, as ACTS now requires it to build.
+
+* 2026-11-10 Joshua Beirer ([PR#145](https://github.com/key4hep/k4ActsTracking/pull/145))
+  - Include `Acts/Material/IAssignmentFinder.hpp` instead of the deprecated `Acts/Material/interface/IAssignmentFinder.hpp`.
+
+* 2026-11-10 Federico Meloni ([PR#142](https://github.com/key4hep/k4ActsTracking/pull/142))
+  - Update CKFTrackingFromSeedsAlg to support two-way CKF
+
+* 2026-11-09 Thomas Madlener ([PR#140](https://github.com/key4hep/k4ActsTracking/pull/140))
+  - Remove the legacy (ACTS Gen1 geometry based) material maps and tracking geometries.
+
+* 2026-11-06 Joshua Beirer ([PR#129](https://github.com/key4hep/k4ActsTracking/pull/129))
+  - Add `MaterialRecordingAlg`, which records the material for the material mapping by walking straight (geantino) rays with the TGeo navigator through the DD4hep geometry. The scan runs as a `k4run` job from the compact file (`test/options/material_recording.py`) and needs no GDML export, Geant4 or ACTS Python bindings. Scans can be split across jobs with `--seed`; `--replayFiles` replays the directions of an existing scan.
+  - Stop the rays at the ECAL inner face, taken from the calorimeter-face surfaces of `ActsGeoSvc` (`MaterialScanRegion.h`), and clip the input of `MaterialMappingAlg` to the same region, so that material behind the calorimeter face no longer ends up on the outermost receivers. New `MaxR`/`MaxZ` properties override the region.
+  - Add a record -> map -> validate test on MAIA_v0.
+  - Remove `examples/material_recording_chunk.py`; a Geant4 cross-check can run ACTS' `material_recording.py` directly.
+  - Update `doc/material_mapping.md` accordingly.
+
+* 2026-11-05 Thomas Madlener ([PR#139](https://github.com/key4hep/k4ActsTracking/pull/139))
+  - Allow blueprint construction for MAIA_v1 which only differs in magnetic fields from MAIA_v0
+
+* 2026-11-05 Mark Larson ([PR#108](https://github.com/key4hep/k4ActsTracking/pull/108))
+  - Enables running two-way CKF, with seeds first extended outward (or inward), and then inward (or outward) starting from the smoothed state at the end of the first chain, with the two chains then stitched together into a single track. The exact implementation was inspired by the `athena` ACTS wrapper implementation. This ensures when a seed starts outside of the innermost layer, the track can still be extrapolated backwards to the interaction point, and enables efficient seeding in the inner tracker. 
+  - Adds 3 new parameters: `doTwoWayCKF`, `inflateCovarianceTwoWay` and `twoWayInflateCovarianceFactor` that control whether the outside-in or two-way tracking passes are enabled, and whether the covariance of the second pass is inflated, and by what factor
+
+* 2026-11-04 Juan Miguel Carceller ([PR#138](https://github.com/key4hep/k4ActsTracking/pull/138))
+  - Initialize GNU install directories before configuring RPATH (no behavior change).
+
+* 2026-10-29 Jackson Carl Burzynski ([PR#137](https://github.com/key4hep/k4ActsTracking/pull/137))
+  Use the hit time error for the hit time resolution
+
+* 2026-10-29 Joshua Beirer ([PR#109](https://github.com/key4hep/k4ActsTracking/pull/109))
+  - Add an initial ACTS Adaptive Multi-Vertex Finder (AMVF) implementation for primary vertex reconstruction from existing edm4hep tracks.
+  - Add configurable track selection, beam-spot constraints, seeding, annealing and vertex-fit settings.
+  - Store reconstructed vertex-to-track associations through `ReconstructedParticle`s and weighted `VertexRecoParticleLink`s.
+  - Add generic vertexing configuration together with a CLD-specific setup tuned for FCC-ee beam conditions.
+  - Add a CLD integration test validating vertex reconstruction and output relations.
+
+* 2026-10-27 Federico Meloni ([PR#135](https://github.com/key4hep/k4ActsTracking/pull/135))
+  - Adapted MAIA digitiser configurations (CorrectTimeWindowForPropagation and CorrectTimesForPropagation) in test options to reflect updated algorithms in k4reco
+
+* 2026-10-23 Mark Larson ([PR#127](https://github.com/key4hep/k4ActsTracking/pull/127))
+  - Fix `PropagateBackward` (outside-in CKF) so that the CKF starts at the outermost seed space point instead of the innermost one. Previously the outer seed hits were left out of the final track.
+    - Seed parameters are now estimated at the start space point. The magnetic field is evaluated at that point. This now applies to the default inside-out seeding as well.
+  - With `PropagateBackward`:
+    - the found tracks are reversed after smoothing, so the output is ordered inside-out as for forward tracks.
+    - the CKF stops at the reference surface (IP perigee, or the telescope reference plane).
+    - seed track states are labelled `AtLastHit`, since their parameters are at the outermost space point. `makeSeedTrackState` takes the location as a new optional argument.
+  - `ACTSTracking::estimateSeedParameters` gains an optional `propagateBackward` argument. Its first argument (the surface) now means the start surface.
+
 # v00-06
 
 * 2026-10-16 Jackson Carl Burzynski ([PR#125](https://github.com/Key4hep/k4ActsTracking/pull/125))

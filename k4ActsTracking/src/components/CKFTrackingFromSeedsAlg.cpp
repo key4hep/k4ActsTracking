@@ -32,9 +32,6 @@
 #include <edm4hep/TrackerHit.h>
 #include <edm4hep/TrackerHitPlaneCollection.h>
 
-// podio
-#include <podio/ObjectID.h>
-
 // Gaudi
 #include <Gaudi/Property.h>
 #include <GaudiKernel/SmartIF.h>
@@ -59,12 +56,10 @@
 // Standard
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <ranges>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 /**
@@ -95,6 +90,12 @@ struct CKFTrackingFromSeedsAlg final
 private:
   /// @name Run control
   ///@{
+  Gaudi::Property<bool> m_doTwoWayCKF{this, "DoTwoWayCKF", false,
+                                      "Run two-way CKF: first pass + smooth + second pass in opposite direction."};
+  Gaudi::Property<bool> m_inflateCovarianceTwoWay{this, "InflateCovarianceTwoWay", true,
+                                                  "Inflate covariance before the second CKF pass."};
+  Gaudi::Property<double> m_twoWayInflateCovarianceFactor{this, "TwoWayInflateCovarianceFactor", 100.0,
+                                                          "Covariance inflation factor for the second CKF pass."};
   Gaudi::Property<bool> m_propagateBackward{
       this, "PropagateBackward", false,
       "Find tracks outside-in: start the CKF at the outermost hit of each input candidate and propagate backward "
@@ -185,13 +186,16 @@ StatusCode CKFTrackingFromSeedsAlg::initialize() {
               << endmsg;
   }
 
-  m_ckfRunner.emplace(*m_actsGeoSvc,
-                      ACTSTracking::CKFRunner::Config{.chi2CutOff = m_CKF_chi2CutOff,
-                                                      .numMeasurementsCutOff = m_CKF_numMeasurementsCutOff,
-                                                      .propagateBackward = m_propagateBackward,
-                                                      .extrapolateToCalo = m_extrapolateToCalo,
-                                                      .maxSteps = m_maxPropagationSteps,
-                                                      .addEndcapCaloState = m_addEndcapCaloState});
+  m_ckfRunner.emplace(
+      *m_actsGeoSvc, ACTSTracking::CKFRunner::Config{.chi2CutOff = m_CKF_chi2CutOff,
+                                                     .numMeasurementsCutOff = m_CKF_numMeasurementsCutOff,
+                                                     .propagateBackward = m_propagateBackward,
+                                                     .extrapolateToCalo = m_extrapolateToCalo,
+                                                     .maxSteps = m_maxPropagationSteps,
+                                                     .addEndcapCaloState = m_addEndcapCaloState,
+                                                     .doTwoWayCKF = m_doTwoWayCKF,
+                                                     .inflateCovarianceTwoWay = m_inflateCovarianceTwoWay,
+                                                     .twoWayInflateCovarianceFactor = m_twoWayInflateCovarianceFactor});
 
   return StatusCode::SUCCESS;
 }
@@ -199,6 +203,9 @@ StatusCode CKFTrackingFromSeedsAlg::initialize() {
 StatusCode CKFTrackingFromSeedsAlg::finalize() {
   if (m_extrapolateToCalo) {
     info() << m_caloMonitor.summary() << endmsg;
+  }
+  if (m_doTwoWayCKF && m_ckfRunner) {
+    info() << m_ckfRunner->twoWaySummary() << endmsg;
   }
   return StatusCode::SUCCESS;
 }
@@ -223,14 +230,13 @@ CKFTrackingFromSeedsAlg::operator()(const edm4hep::TrackerHitPlaneCollection& tr
 
   // Build measurements + source links for all hits, and keep the source link of
   // each hit so the input track candidates can be turned into seeds.
-  std::unordered_map<std::uint64_t, ACTSTracking::SourceLink> slByHit;
+  ACTSTracking::SourceLinksByHit slByHit;
   slByHit.reserve(trackerHitCollection.size());
 
   ACTSTracking::prepareTrackerHits(
       *this, *m_actsGeoSvc, geoCtx, trackerHitCollection, measurements, sourceLinks, hitContainer, m_numThreads.value(),
       [&](const edm4hep::TrackerHitPlane& hit, const ACTSTracking::SourceLink& sl, const Acts::Vector3& /*globalPos*/,
-          const Acts::Surface& /*surface*/,
-          const Acts::SquareMatrix2& /*localCov*/) { slByHit.emplace(ACTSTracking::trackerHitKey(hit), sl); });
+          const Acts::Surface& /*surface*/, const Acts::SquareMatrix2& /*localCov*/) { slByHit.emplace(hit, sl); });
 
   debug() << fmt::format("Created {} sourceLinks from {} hits", sourceLinks.size(), trackerHitCollection.size())
           << endmsg;

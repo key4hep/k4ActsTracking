@@ -25,6 +25,7 @@
 #include "k4ActsTracking/Measurement.hxx"
 #include "k4ActsTracking/MeasurementCalibrator.hxx"
 #include "k4ActsTracking/RunnerCommon.hxx"
+#include "k4ActsTracking/SelectingTrackStateCreator.hxx"
 #include "k4ActsTracking/SourceLink.hxx"
 
 // edm4hep
@@ -49,15 +50,17 @@
 #include <Acts/Geometry/TrackingGeometry.hpp>
 #include <Acts/MagneticField/MagneticFieldContext.hpp>
 #include <Acts/MagneticField/MagneticFieldProvider.hpp>
+#include <Acts/Propagator/ActorList.hpp>
+#include <Acts/Propagator/DefaultActor.hpp>
 #include <Acts/Propagator/EigenStepper.hpp>
+#include <Acts/Propagator/MaterialInteractor.hpp>
 #include <Acts/Propagator/Navigator.hpp>
 #include <Acts/Propagator/Propagator.hpp>
 #include <Acts/Seeding/EstimateTrackParamsFromSeed.hpp>
 #include <Acts/Surfaces/PerigeeSurface.hpp>
 #include <Acts/Surfaces/Surface.hpp>
 #include <Acts/TrackFinding/CombinatorialKalmanFilter.hpp>
-#include <Acts/TrackFinding/MeasurementSelector.hpp>
-#include <Acts/TrackFinding/TrackStateCreator.hpp>
+#include <Acts/TrackFinding/TrackSelector.hpp>
 #include <Acts/TrackFitting/GainMatrixUpdater.hpp>
 #include <Acts/Utilities/TrackHelpers.hpp>
 
@@ -128,6 +131,27 @@ void appendSeedTrack(edm4hep::TrackCollection& seedCollection, std::mutex& seedM
     seedTrack.addToTrackerHits(hit);
   }
   seedTrack.addToTrackStates(seedTrackState);
+}
+
+/// A triplet seed track not yet written out: its seed track state and hits.
+struct PendingSeedTrack {
+  edm4hep::TrackState state;
+  std::array<edm4hep::TrackerHit, 3> hits;
+};
+
+/**
+ * @brief Append @p seedTracks to @p seedCollection, leaving out those flagged in
+ * @p seedSkipped (parallel to @p seedTracks; empty = write all), i.e. the seeds
+ * seed deduplication skipped.
+ */
+inline void appendSeedTracks(edm4hep::TrackCollection& seedCollection, std::mutex& seedMutex,
+                             const std::vector<PendingSeedTrack>& seedTracks, const std::vector<char>& seedSkipped) {
+  for (std::size_t i = 0; i < seedTracks.size(); ++i) {
+    if (i < seedSkipped.size() && seedSkipped[i]) {
+      continue;
+    }
+    appendSeedTrack(seedCollection, seedMutex, seedTracks[i].state, seedTracks[i].hits);
+  }
 }
 
 /**
@@ -289,6 +313,10 @@ public:
     /// tracks - which never approach the z-axis line - still have a reachable,
     /// well-defined reference.
     std::shared_ptr<const Acts::Surface> referenceSurface{nullptr};
+
+    /// Optional ACTS track selection, applied to each track after the
+    /// extrapolation to the reference surface.
+    std::optional<Acts::TrackSelector::Config> trackSelector{};
   };
 
   /// Builds the event-independent propagators and CKF once. The event-local
@@ -310,7 +338,7 @@ public:
         m_inflateCovarianceTwoWay(cfg.inflateCovarianceTwoWay),
         m_twoWayInflateCovarianceFactor(cfg.twoWayInflateCovarianceFactor), m_seedDeduplication(cfg.seedDeduplication),
         m_seedDeduplicationMinMeasurements(cfg.seedDeduplicationMinMeasurements),
-        m_measSelConfig(makeSelectorConfig(cfg)),
+        m_selectingCuts{cfg.chi2CutOff, cfg.chi2CutOffOutlier, static_cast<std::size_t>(cfg.numMeasurementsCutOff)},
         m_trackFinder(std::make_unique<CombKalmanFilter>(makePropagator(geo, false))),
         m_referenceSurface(cfg.referenceSurface
                                ? cfg.referenceSurface
@@ -318,7 +346,11 @@ public:
         m_extrapolator(std::make_unique<CKFPropagator>(makePropagator(geo, false))),
         m_caloAppender(
             geo, m_geoCtx, m_magCtx,
-            {.enabled = cfg.extrapolateToCalo, .addEndcapState = cfg.addEndcapCaloState, .maxSteps = cfg.maxSteps}) {}
+            {.enabled = cfg.extrapolateToCalo, .addEndcapState = cfg.addEndcapCaloState, .maxSteps = cfg.maxSteps}) {
+    if (cfg.trackSelector) {
+      m_trackSelector.emplace(*cfg.trackSelector);
+    }
+  }
 
   CKFRunner(const CKFRunner&) = delete;
   CKFRunner(CKFRunner&&) = delete;
@@ -340,14 +372,20 @@ public:
   /// @param seedMeasurements Optional measurement indices of each seed, parallel
   ///        to @p paramseeds. Needed for Config::seedDeduplication, which then
   ///        acts across the seeds of this call.
+  /// @param seedSkipped Optional output, parallel to @p paramseeds: 1 for each
+  ///        seed skipped by seed deduplication, else 0.
   template <class Alg>
   void findTracks(const Alg& alg, const ACTSTracking::MeasurementContainer& measurements,
                   const ACTSTracking::SourceLinkContainer& sourceLinks, const ACTSTracking::HitContainer& hits,
                   const std::vector<Acts::BoundTrackParameters>& paramseeds,
                   Acts::MagneticFieldProvider::Cache& magCache, edm4hep::TrackCollection& trackCollection,
                   std::mutex& trackMutex, const CaloExtrapMonitor* caloMonitor = nullptr,
-                  const std::vector<SeedMeasurements>* seedMeasurements = nullptr) const {
+                  const std::vector<SeedMeasurements>* seedMeasurements = nullptr,
+                  std::vector<char>* seedSkipped = nullptr) const {
     alg.debug() << "Starting CKF track finding with " << paramseeds.size() << " seeds." << endmsg;
+    if (seedSkipped != nullptr) {
+      seedSkipped->assign(paramseeds.size(), 0);
+    }
 
     // Seed deduplication: skip the seeds whose measurements are all on a track
     // already output from an earlier seed of this call.
@@ -365,20 +403,15 @@ public:
     // findTracks() calls stay independent; the propagators, CKF and selector
     // config are shared read-only state.
     Acts::GainMatrixUpdater kfUpdater;
-    Acts::MeasurementSelector measSel{m_measSelConfig};
     ACTSTracking::MeasurementCalibrator measCal{measurements};
-    ACTSTracking::SourceLinkAccessor slAccessor;
-    slAccessor.container = &sourceLinks;
 
-    TrackStateCreatorType trackStateCreator;
-    trackStateCreator.sourceLinkAccessor.template connect<&ACTSTracking::SourceLinkAccessor::range>(&slAccessor);
-    trackStateCreator.calibrator.template connect<&ACTSTracking::MeasurementCalibrator::calibrate>(&measCal);
-    trackStateCreator.measurementSelector
-        .template connect<&Acts::MeasurementSelector::select<Acts::VectorMultiTrajectory>>(&measSel);
+    SelectingTrackStateCreator<CKFTrackContainer> selectingTrackStateCreator(sourceLinks, measurements, measCal,
+                                                                             m_selectingCuts);
 
     Acts::CombinatorialKalmanFilterExtensions<CKFTrackContainer> extensions;
     extensions.updater.connect<&Acts::GainMatrixUpdater::operator()<Acts::VectorMultiTrajectory>>(&kfUpdater);
-    extensions.createTrackStates.template connect<&TrackStateCreatorType::createTrackStates>(&trackStateCreator);
+    extensions.createTrackStates.template connect<&SelectingTrackStateCreator<CKFTrackContainer>::createTrackStates>(
+        &selectingTrackStateCreator);
     if (m_useBranchStopper) {
       extensions.branchStopper.template connect<&CKFRunner::branchStopper>(this);
     }
@@ -418,6 +451,9 @@ public:
     for (std::size_t iseed = 0; iseed < paramseeds.size(); ++iseed) {
       if (seedCoverage && seedCoverage->isCovered(iseed)) {
         ++nSeedsSkipped;
+        if (seedSkipped != nullptr) {
+          (*seedSkipped)[iseed] = 1;
+        }
         continue;
       }
       tracks.clear();
@@ -572,14 +608,20 @@ public:
         // for telescope clients) so its track-level parameters (and hence
         // the AtIP edm4hep TrackState) are defined there, not at the
         // innermost measurement surface. Must happen before
-        // ACTS2edm4hep_track, which fills the AtIP state.
-        typename CKFPropagator::template Options<> exOptions(m_geoCtx, m_magCtx);
+        // ACTS2edm4hep_track, which fills the AtIP state. Include the material
+        // crossed on the way (beam pipe) in the covariance.
+        using ExtrapolationOptions =
+            CKFPropagator::Options<Acts::ActorList<Acts::DefaultActor, Acts::MaterialInteractor>>;
+        ExtrapolationOptions exOptions(m_geoCtx, m_magCtx);
         exOptions.maxSteps = m_maxSteps;
         const CKFPropagator& extrapolator = *m_extrapolator;
         auto exResult = Acts::extrapolateTrackToReferenceSurface(trackTip, *m_referenceSurface, extrapolator, exOptions,
                                                                  Acts::TrackExtrapolationStrategy::firstOrLast);
         if (!exResult.ok()) {
           alg.warning() << "Reference-surface extrapolation error: " << exResult.error() << endmsg;
+          continue;
+        }
+        if (m_trackSelector && !m_trackSelector->isValidTrack(trackTip)) {
           continue;
         }
 
@@ -595,6 +637,7 @@ public:
           trackCollection.push_back(track);
         }
 
+        // Only emitted tracks (past the track selector) cover seeds.
         if (seedCoverage && trackTip.nMeasurements() >= m_seedDeduplicationMinMeasurements) {
           seedCoverage->addCoverageFrom(trackTip);
         }
@@ -619,13 +662,6 @@ public:
   }
 
 private:
-  using TrackStateCreatorType = Acts::TrackStateCreator<ACTSTracking::SourceLinkAccessor::Iterator, CKFTrackContainer>;
-
-  static Acts::MeasurementSelector::Config makeSelectorConfig(const Config& cfg) {
-    return {{Acts::GeometryIdentifier(),
-             {{}, {cfg.chi2CutOff}, {static_cast<std::size_t>(cfg.numMeasurementsCutOff)}, {cfg.chi2CutOffOutlier}}}};
-  }
-
   /// CKF branch stopper: drop a branch whose |pT| falls below threshold, or
   /// that has too many holes/outliers (keeping it if it already has enough
   /// measurements). Only connected when Config::useBranchStopper is set.
@@ -640,7 +676,7 @@ private:
     // estimate to be reliable, drop it if |pT| has fallen below threshold.
     if (m_bsPtMin > 0.0 && nMeas >= m_bsPtMinMeasurements) {
       const auto& params = trackState.hasFiltered() ? trackState.filtered() : trackState.predicted();
-      const double theta = params[Acts::eBoundTheta];
+      const double theta = params[Acts::eBoundDir1];
       const double qOverP = params[Acts::eBoundQOverP];
       if (qOverP != 0.0) {
         const double pt = std::abs(std::sin(theta) / qOverP); // native momentum units
@@ -677,12 +713,13 @@ private:
   double m_twoWayInflateCovarianceFactor = 100.0;
   bool m_seedDeduplication = false;
   std::size_t m_seedDeduplicationMinMeasurements = 0;
-  Acts::MeasurementSelector::Config m_measSelConfig;
+  SelectingTrackStateCreator<CKFTrackContainer>::Cuts m_selectingCuts;
 
   std::unique_ptr<CombKalmanFilter> m_trackFinder;
   std::shared_ptr<const Acts::Surface> m_referenceSurface;
   std::unique_ptr<CKFPropagator> m_extrapolator;
   CaloStateAppender m_caloAppender;
+  std::optional<Acts::TrackSelector> m_trackSelector;
 
   // Seed-deduplication totals, updated by concurrent findTracks() calls.
   mutable std::atomic<std::size_t> m_nDedupSeeds{0};

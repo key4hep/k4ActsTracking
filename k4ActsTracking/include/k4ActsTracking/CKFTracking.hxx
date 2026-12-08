@@ -45,8 +45,8 @@ inline Acts::BoundMatrix makeInitialCovariance(double p, double errPos, double e
   cov(Acts::eBoundLoc0, Acts::eBoundLoc0) = std::pow(errPos, 2);
   cov(Acts::eBoundLoc1, Acts::eBoundLoc1) = std::pow(errPos, 2);
   cov(Acts::eBoundTime, Acts::eBoundTime) = std::pow(errTime, 2);
-  cov(Acts::eBoundPhi, Acts::eBoundPhi) = std::pow(errPhi, 2);
-  cov(Acts::eBoundTheta, Acts::eBoundTheta) = std::pow(errLambda, 2);
+  cov(Acts::eBoundDir0, Acts::eBoundDir0) = std::pow(errPhi, 2);
+  cov(Acts::eBoundDir1, Acts::eBoundDir1) = std::pow(errLambda, 2);
   cov(Acts::eBoundQOverP, Acts::eBoundQOverP) = std::pow(errRelP / p, 2) + std::pow(errQOverP, 2);
   return cov;
 }
