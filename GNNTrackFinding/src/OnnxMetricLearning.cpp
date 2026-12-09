@@ -29,6 +29,9 @@
 
 #ifdef ACTS_GNN_WITH_CUDA
 #include <cuda_runtime.h>
+#if __has_include(<vecmem/utils/cuda/stream_wrapper.hpp>)
+#include <vecmem/utils/cuda/stream_wrapper.hpp>
+#endif
 #endif
 
 #include <fmt/format.h>
@@ -46,9 +49,27 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace {
+#ifdef ACTS_GNN_WITH_CUDA
+/// Get the (optional) CUDA stream from the ACTS ExecutionContext. Newer ACTS versions
+/// (acts-project/acts#6302) store a `const vecmem::cuda::stream_wrapper*` instead of a
+/// `std::optional<cudaStream_t>`; support both.
+template <typename stream_t>
+std::optional<cudaStream_t> getCudaStream(const stream_t& stream) {
+  if constexpr (std::is_same_v<stream_t, std::optional<cudaStream_t>>) {
+    return stream;
+  } else {
+    if (stream == nullptr) {
+      return std::nullopt;
+    }
+    return static_cast<cudaStream_t>(stream->stream());
+  }
+}
+#endif
+
 /// Conver the Acts log level into an ONNX one
 constexpr OrtLoggingLevel getOnnxLogLevel(Acts::Logging::Level lvl) {
   switch (lvl) {
@@ -413,10 +434,11 @@ ActsPlugins::PipelineTensors OnnxMetricLearning::operator()(std::vector<float>& 
   } else {
 #ifdef ACTS_GNN_WITH_CUDA
     const auto nbytes = downstreamValues.size() * sizeof(float);
+    const auto stream = getCudaStream(execContext.stream);
     const auto status =
-        execContext.stream.has_value()
+        stream.has_value()
             ? cudaMemcpyAsync(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice,
-                              *execContext.stream)
+                              *stream)
             : cudaMemcpy(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice);
     if (status != cudaSuccess) {
       throw std::runtime_error(fmt::format("Failed to copy node features to CUDA: {}", cudaGetErrorString(status)));
