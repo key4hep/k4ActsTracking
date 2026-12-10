@@ -53,6 +53,9 @@
 #include <Acts/Vertexing/TrackDensityVertexFinder.hpp>
 #include <Acts/Vertexing/Vertex.hpp>
 #include <Acts/Vertexing/VertexingOptions.hpp>
+#if __has_include(<Acts/Vertexing/IVertexSeeder.hpp>)
+#include <Acts/Vertexing/IVertexSeeder.hpp>
+#endif
 
 #include <ActsPlugins/DD4hep/DD4hepFieldAdapter.hpp>
 #include <ActsPlugins/EDM4hep/EDM4hepUtil.hpp>
@@ -100,6 +103,11 @@ struct VertexFindingAlg final
   using Linearizer = Acts::HelicalTrackLinearizer;
   using Fitter = Acts::AdaptiveMultiVertexFitter;
   using Finder = Acts::AdaptiveMultiVertexFinder;
+#if __has_include(<Acts/Vertexing/IVertexSeeder.hpp>)
+  using VertexSeeder = Acts::IVertexSeeder;
+#else
+  using VertexSeeder = Acts::IVertexFinder;
+#endif
 
   /// What the finder's Acts::InputTrack points at: the converted parameters
   /// and the position of the edm4hep track they came from
@@ -236,7 +244,7 @@ struct VertexFindingAlg final
 
 private:
   /// The seeder selected by the Seeder property, or nullptr for an unknown name
-  std::shared_ptr<const Acts::IVertexFinder> makeSeeder() const;
+  std::shared_ptr<const VertexSeeder> makeSeeder() const;
 
   SmartIF<IGeoSvc> m_geoSvc;
 
@@ -385,7 +393,7 @@ StatusCode VertexFindingAlg::initialize() {
   return StatusCode::SUCCESS;
 }
 
-std::shared_ptr<const Acts::IVertexFinder> VertexFindingAlg::makeSeeder() const {
+std::shared_ptr<const VertexFindingAlg::VertexSeeder> VertexFindingAlg::makeSeeder() const {
   // Both configs derive the squared d0 cut the seeder applies from the
   // significance only when they are constructed.
   const double maxD0Significance = m_seedMaxD0Significance;
