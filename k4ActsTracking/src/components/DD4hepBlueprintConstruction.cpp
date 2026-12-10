@@ -27,6 +27,7 @@
 #include <Acts/Geometry/CuboidVolumeBounds.hpp>
 #include <Acts/Geometry/CylinderVolumeBounds.hpp>
 #include <Acts/Geometry/Extent.hpp>
+#include <Acts/Geometry/GeometryContext.hpp>
 #include <Acts/Geometry/LayerBlueprintNode.hpp>
 #include <Acts/Geometry/MaterialDesignatorBlueprintNode.hpp>
 #include <Acts/Geometry/NavigationPolicyFactory.hpp>
@@ -34,26 +35,44 @@
 #include <Acts/Geometry/TrackingVolume.hpp>
 #include <Acts/Geometry/VolumeAttachmentStrategy.hpp>
 #include <Acts/Navigation/TryAllNavigationPolicy.hpp>
+#include <Acts/Surfaces/CylinderBounds.hpp>
+#include <Acts/Surfaces/CylinderSurface.hpp>
+#include <Acts/Surfaces/DiscSurface.hpp>
+#include <Acts/Surfaces/LineBounds.hpp>
+#include <Acts/Surfaces/PlaneSurface.hpp>
+#include <Acts/Surfaces/RectangleBounds.hpp>
 #include <Acts/Surfaces/Surface.hpp>
 #include <Acts/Utilities/AxisDefinitions.hpp>
 #include <Acts/Utilities/AxisSpec.hpp>
 #include <ActsPlugins/DD4hep/BlueprintBuilder.hpp>
+#include <ActsPlugins/DD4hep/DD4hepDetectorElement.hpp>
 #include <ActsPlugins/Root/TGeoAxes.hpp>
+#include <ActsPlugins/Root/TGeoSurfaceConverter.hpp>
 
 #include <DD4hep/DD4hepUnits.h>
 #include <DD4hep/Shapes.h>
 #include <DD4hep/Volumes.h>
+#include <DDRec/DetectorData.h>
 
+#include <TGeoHype.h>
+#include <TGeoMatrix.h>
+#include <TGeoNode.h>
 #include <TGeoTube.h>
+#include <TGeoVolume.h>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -219,6 +238,131 @@ struct NestedInnerTrackerSpec {
   Layout layout = Layout::Grouped;
 };
 
+/// Barrel layers selected by @c filter inside the DetElement @c container
+struct BarrelPart {
+  std::string container; ///< Name of the DetElement containing the barrel layers
+  std::regex filter;     ///< The layer pattern to filter the barrel layers
+};
+
+/// A passive DetElement (e.g. a support structure) that becomes a volume of its
+/// own, see @c makePassivePart
+struct PassivePart {
+  std::string container; ///< Name of the DetElement containing it, empty for a top-level DetElement
+  std::string name;      ///< Name of the passive DetElement
+  /// Envelope applied to the volume; negative values cut it, e.g. where the
+  /// element reaches into a neighbouring volume
+  Acts::ExtentEnvelope envelope = Acts::ExtentEnvelope::Zero();
+};
+
+/// A simple struct to hold configuration to build a tracker whose outermost
+/// barrel reaches the endcaps in z, but sits radially outside of them, so
+/// that it has to enclose the endcaps (and whatever sits between them) as a
+/// separate shell.
+struct ShellTrackerSpec {
+  BarrelPart shellBarrel;                                ///< Barrel layer(s) enclosing the endcaps
+  AxisDefinition barrelAxes;                             ///< The axes directions for the barrel sensors
+  Acts::ExtentEnvelope barrelEnvelope = kBarrelEnvelope; ///< Envelope of the shell barrel layers
+  std::string endcapContainer;                           ///< Name of the DetElement containing both endcap sides
+  std::string endcapPosSide; ///< Name of the positive side DetElement inside @c endcapContainer
+  std::string endcapNegSide; ///< Name of the negative side DetElement inside @c endcapContainer
+  std::regex endcapFilter;   ///< The layer pattern to filter the endcap layers of one side
+  AxisDefinition endcapAxes; ///< The axes directions for the endcap sensors
+  Acts::ExtentEnvelope endcapEnvelope = kVertexEndcapEnvelope; ///< Envelope of the endcap layers
+  /// Passive elements stacked radially with the shell barrel layers, e.g.
+  /// support tubes between or support rings inside the barrel layers
+  std::vector<PassivePart> shellBarrelPassives = {};
+  /// Passive elements stacked along z with the endcap sides and the central
+  /// node, e.g. end plates outside the outermost endcap layers
+  std::vector<PassivePart> centralPassives = {};
+};
+
+/// A shell tracker whose central node is made of barrel layers
+struct ShellVertexSpec {
+  std::vector<BarrelPart> centralBarrel; ///< Barrel layers that end in z before the first disk
+  /// Passive elements stacked radially with the central barrel layers, e.g.
+  /// support tubes; like those they have to end in z before the first disk
+  std::vector<PassivePart> centralBarrelPassives = {};
+  /// Shell barrel and endcaps; its barrelAxes apply to all barrel layers. Only
+  /// the outermost layer of @c shell.shellBarrel becomes the shell, i.e. the
+  /// one with the highest layer number (capture group 1 of its filter); the
+  /// other layers of that container join the central barrel.
+  ShellTrackerSpec shell;
+};
+
+/// The IDEA/ALLEGRO vertex detector (VertexComplete_o1_v04 in k4geo). Its
+/// barrel is split into VertexInnerBarrel (r < 40 mm) and VertexOuterBarrel,
+/// whose outermost layer overlaps the first disk in z (layer_4_1 at r = 316 mm
+/// in IDEA_o1_v04) while the others end before it. The layer numbers of
+/// VertexOuterBarrel continue those of VertexInnerBarrel and thus depend on
+/// the number of inner layers, so they are taken from the geometry. The disk
+/// layers are named the same on both sides, so the sides are told apart by
+/// their DetElement. The carbon fibre support tube around the inner barrel
+/// (VertexInnerBarrel_tube, r = 50 mm) is 278 mm long and thus reaches into the
+/// first disk (sensors from |z| = 267 mm); its volume is cut 13 mm short at
+/// both ends so that it ends before the disk volume. The disk supports get no
+/// volume of their own: two of them sit inside the disk layers, the third
+/// directly behind the first disk.
+const auto IDEAVertexSpec = ShellVertexSpec{
+    .centralBarrel = {{"VertexInnerBarrel", std::regex{"layer_\\d+_\\d+"}}},
+    .centralBarrelPassives = {{"VertexInnerBarrel_tube", "layer_0_1",
+                               Acts::ExtentEnvelope{}.set(AxisZ, {-13_mm, -13_mm})}},
+    .shell =
+        {
+            .shellBarrel = {"VertexOuterBarrel", std::regex{"layer_(\\d+)_\\d+"}},
+            .barrelAxes = "XYZ",
+            .endcapContainer = "VertexDisks",
+            .endcapPosSide = "side1",
+            .endcapNegSide = "side-1",
+            .endcapFilter = std::regex{"layer\\d+"},
+            .endcapAxes = "XYZ",
+        },
+};
+
+/// The IDEA/ALLEGRO silicon wrapper (SiliconWrapper_o1_v02 in k4geo). The
+/// barrel encloses the disks, which sit in z next to the drift chamber. Each
+/// layer of the two barrel double layers is its own DetElement (layer_10 and
+/// up are passive supports); the two layers of a double layer are only 2 mm
+/// apart, hence the tight radial envelope. The barrel sensors end at
+/// |z| = 2400 mm, only 2.6 mm before the preshower endcaps, hence also the
+/// short envelope in z. The disk layers are named the same on both sides.
+/// Two of the passive barrel supports get a volume of their own: the carbon
+/// fibre rings the barrel rests on (layer_14_1, r = 2040-2045 mm, between the
+/// drift chamber and the barrel) and the support tube between the two double
+/// layers (layer_17_1, r = 2057.5-2067.5 mm). The stave supports (layer_10_1
+/// to layer_13_1) overlap the sensor layers radially and the disk supports
+/// sit inside the disk layers, so they get none.
+const auto IDEASiliconWrapperSpec = ShellTrackerSpec{
+    .shellBarrel = {"SiWrB", std::regex{"layer_[01]_[12]"}},
+    .barrelAxes = "XYZ",
+    .barrelEnvelope = Acts::ExtentEnvelope{}.set(AxisZ, {1_mm, 1_mm}).set(AxisR, {0.4_mm, 0.4_mm}),
+    .endcapContainer = "SiWrD",
+    .endcapPosSide = "side1",
+    .endcapNegSide = "side-1",
+    .endcapFilter = std::regex{"layer\\d+"},
+    .endcapAxes = "XYZ",
+    .shellBarrelPassives = {{"SiWrB", "layer_14_1"}, {"SiWrB", "layer_17_1"}},
+};
+
+/// The IDEA preshower (muonSystemMuRWELL_o1_v01 in k4geo), one layer of
+/// µ-RWELL chambers in the barrel and in each endcap; the gas slice of each
+/// chamber is the sensor. Barrel and endcaps are both 32-gons with an inner
+/// apothem of 2420 mm and overlap in z, so the endcap polygon sits just
+/// inside the barrel polygon. Cylindrical volumes cannot follow that: the
+/// endcap corners reach r = 2431 mm, while the barrel chambers start at
+/// r = 2423 mm in the middle of each side. The endcap volumes are therefore
+/// cut at r = 2421 mm by a negative outer envelope; the 32 corner tips of the
+/// endcap chambers stick out into the barrel volume.
+const auto IDEAPreshowerSpec = ShellTrackerSpec{
+    .shellBarrel = {"Preshower-BarrelDE", std::regex{"Preshower-Barrel_DetectorLayerDE_\\d+"}},
+    .barrelAxes = "YZX",
+    .endcapContainer = "Preshower",
+    .endcapPosSide = "PreshowerEndcapDE_1",
+    .endcapNegSide = "PreshowerEndcapDE_-1",
+    .endcapFilter = std::regex{"Preshower-EndcapDetectorLayer\\d+DE"},
+    .endcapAxes = "YZX",
+    .endcapEnvelope = Acts::ExtentEnvelope{}.set(AxisZ, {1_mm, 1_mm}).set(AxisR, {1_mm, -10_mm}),
+};
+
 const auto UngroupedNestedInnerTrackerSpec = NestedInnerTrackerSpec{
     .barrelContainer = "InnerTrackerBarrel",
     .barrelAxes = "XYZ",
@@ -313,6 +457,46 @@ struct LayerMaterial {
 };
 
 namespace {
+
+  /// Find the DetElement @p name anywhere in the geometry.
+  ///
+  /// @throws std::invalid_argument naming the element if it does not exist,
+  ///         e.g. in a detector variant without that subdetector
+  dd4hep::DetElement requireDetElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, const std::string& name) {
+    const auto elem = builder.findDetElementByName(name);
+    if (!elem.has_value()) {
+      throw std::invalid_argument(fmt::format("DetElement '{}' not found in the geometry", name));
+    }
+    return elem.value();
+  }
+
+  /// Find the DetElement @p name below @p parent.
+  ///
+  /// @throws std::invalid_argument naming both elements if it does not exist
+  dd4hep::DetElement requireDetElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, const dd4hep::DetElement& parent,
+                                       const std::string& name) {
+    const auto elem = builder.findDetElementByName(parent, name);
+    if (!elem.has_value()) {
+      throw std::invalid_argument(fmt::format("DetElement '{}' not found below '{}'", name, parent.name()));
+    }
+    return elem.value();
+  }
+
+  /// Make the passive volume of @p part, see @c PassivePart.
+  ///
+  /// @param builder Blueprint builder driving the construction
+  /// @param part    The passive DetElement and the envelope of its volume
+  ///
+  /// @returns The node of the passive volume, named "<container>|<name>", or
+  ///          "<name>" for a top-level DetElement
+  std::shared_ptr<Acts::StaticBlueprintNode> makePassivePart(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                             const PassivePart& part) {
+    if (part.container.empty()) {
+      return builder.makePassiveElement(requireDetElement(builder, part.name), part.name, part.envelope);
+    }
+    return builder.makePassiveElement(requireDetElement(builder, requireDetElement(builder, part.container), part.name),
+                                      fmt::format("{}|{}", part.container, part.name), part.envelope);
+  }
 
   /// Build an `onLayer` customizer that designates @p face of every layer
   /// volume as a material receiver, on top of whatever @p customize does.
@@ -553,6 +737,38 @@ namespace {
         .endcap()
         .setSensorAxes(std::move(axes))
         .setContainer(container)
+        .setLayerFilter(filter)
+        .setEnvelope(envelope)
+        .setAttachmentStrategy(attachTowardsIP(side))
+        .onLayer(std::move(onLayer))
+        .addTo(parent);
+  }
+
+  /// Add one endcap side to @p parent from the layer DetElements below the side
+  /// DetElement @p side of @p container.
+  ///
+  /// Use this instead of @c addGroupedEndcapSide when the layers of both sides
+  /// carry the same names, so that a layer filter alone cannot tell them apart.
+  ///
+  /// @param builder   Blueprint builder driving the construction
+  /// @param parent    Node to attach the endcap side to
+  /// @param container Name of the DetElement that contains both sides
+  /// @param sideName  Name of the side DetElement inside @p container
+  /// @param side      Side of the IP, see @c attachTowardsIP
+  /// @param filter    Regex selecting the layer DetElements of this side
+  /// @param axes      Sensor coordinate axes for this endcap side
+  /// @param envelope  Extent envelope applied to the resulting volume
+  /// @param onLayer   Optional per-layer customization, e.g. from @c designateLayers
+  void addGroupedEndcapSideFromSideElement(ActsPlugins::DD4hep::BlueprintBuilder& builder, Acts::BlueprintNode& parent,
+                                           const std::string& container, const std::string& sideName, EndcapSide side,
+                                           const std::regex& filter, AxisDefinition axes,
+                                           const Acts::ExtentEnvelope& envelope, LayerCustomizer onLayer = {}) {
+    const auto sideElem = requireDetElement(builder, requireDetElement(builder, container), sideName);
+    builder.layers()
+        .endcap()
+        .setSensorAxes(std::move(axes))
+        .setContainer(sideElem)
+        .setContainerName(fmt::format("{}|{}", container, sideName))
         .setLayerFilter(filter)
         .setEnvelope(envelope)
         .setAttachmentStrategy(attachTowardsIP(side))
@@ -879,6 +1095,290 @@ namespace {
     return innerTracker;
   }
 
+  /// Make a tracker whose outermost barrel encloses the endcaps.
+  ///
+  /// @p centralNode is placed between the two endcap sides along z, together
+  /// with the passive volumes of @c spec.centralPassives. The shell
+  /// barrel, together with the passive volumes of @c spec.shellBarrelPassives,
+  /// is then stacked radially around that z-stack.
+  ///
+  /// The gaps between the endcap sides and @p centralNode are filled with gap
+  /// volumes. Extending a neighbour instead would break the symmetry: with
+  /// @c First the negative endcap side would grow towards the IP, moving the
+  /// IP-facing face of its innermost layer (its material receiver) away from
+  /// the sensors, while on the positive side @p centralNode would grow.
+  ///
+  /// @param builder     The Blueprint builder that drives the construction
+  /// @param spec        Configuration spec
+  /// @param centralNode The node between the endcap sides, e.g. inner barrel
+  ///                    layers or a drift chamber. If null, a gap volume
+  ///                    fills the space between the endcap sides.
+  /// @param name        Name of the resulting container node
+  ///
+  /// @returns The tracker blueprint node
+  std::shared_ptr<CylinderContainerBlueprintNode> makeShellTracker(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                                   const ShellTrackerSpec& spec,
+                                                                   std::shared_ptr<BlueprintNode> centralNode,
+                                                                   const std::string& name) {
+    auto tracker = std::make_shared<CylinderContainerBlueprintNode>(name, AxisR);
+    tracker->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
+
+    tracker->addCylinderContainer(name + "Central", AxisZ, [&](auto& central) {
+      central.setAttachmentStrategy(Acts::VolumeAttachmentStrategy::Gap);
+      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapNegSide,
+                                          EndcapSide::Negative, spec.endcapFilter, spec.endcapAxes,
+                                          spec.endcapEnvelope);
+      if (centralNode) {
+        central.addChild(std::move(centralNode));
+      }
+      addGroupedEndcapSideFromSideElement(builder, central, spec.endcapContainer, spec.endcapPosSide,
+                                          EndcapSide::Positive, spec.endcapFilter, spec.endcapAxes,
+                                          spec.endcapEnvelope);
+      // The stack sorts its children along z
+      for (const auto& passive : spec.centralPassives) {
+        central.addChild(makePassivePart(builder, passive));
+      }
+    });
+
+    auto barrel = makeGroupedBarrel(builder, spec.shellBarrel.container, spec.shellBarrel.filter, spec.barrelAxes,
+                                    spec.barrelEnvelope);
+    // The stack sorts its children by radius
+    for (const auto& passive : spec.shellBarrelPassives) {
+      barrel->addChild(makePassivePart(builder, passive));
+    }
+    tracker->addChild(std::move(barrel));
+    return tracker;
+  }
+
+  /// Split the layer DetElements selected by @p part into the outermost layer
+  /// and the others.
+  ///
+  /// The outermost layer is the one with the highest layer number, read from
+  /// capture group 1 of @p part.filter. Several layer DetElements may share
+  /// that number (e.g. the two sides of a layer), they all count as outermost.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  /// @param part    The container and the layer filter with the layer number
+  ///                as capture group 1
+  ///
+  /// @returns Filters matching exactly the layers below the highest number
+  ///          (std::nullopt if there are none) and those with the highest number
+  ///
+  /// @throws std::invalid_argument if no layer matches the filter
+  std::pair<std::optional<std::regex>, std::regex> splitOutermostLayer(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                                       const BarrelPart& part) {
+    std::map<int, std::vector<std::string>> namesByNumber;
+    for (const auto& layer :
+         builder.findDetElementByNamePattern(requireDetElement(builder, part.container), part.filter)) {
+      const std::string name = layer.name();
+      std::smatch match;
+      std::regex_match(name, match, part.filter);
+      namesByNumber[std::stoi(match[1].str())].push_back(name);
+    }
+    if (namesByNumber.empty()) {
+      throw std::invalid_argument(fmt::format("No layer DetElement in '{}' matches the layer filter", part.container));
+    }
+    // A filter matching exactly the given layer names
+    const auto exactly = [](std::vector<std::string> names) {
+      const std::regex special{R"([.^$|()\[\]{}*+?\\])"};
+      for (auto& name : names) {
+        name = std::regex_replace(name, special, R"(\$&)");
+      }
+      return std::regex{fmt::format("{}", fmt::join(names, "|"))};
+    };
+    const auto& outermost = std::prev(namesByNumber.end())->second;
+    std::vector<std::string> others;
+    for (auto it = namesByNumber.begin(); it != std::prev(namesByNumber.end()); ++it) {
+      others.insert(others.end(), it->second.begin(), it->second.end());
+    }
+    return {others.empty() ? std::nullopt : std::optional{exactly(others)}, exactly(outermost)};
+  }
+
+  /// Make a vertex detector whose outermost barrel layer encloses the disks.
+  ///
+  /// The central barrel layers, possibly taken from several DetElements, are
+  /// stacked along r and placed between the two endcap sides along z (see
+  /// @c makeShellTracker). The shell is the outermost layer of
+  /// @c spec.shell.shellBarrel, its other layers join the central barrel (see
+  /// @c splitOutermostLayer), and so do the passive volumes of
+  /// @c spec.centralBarrelPassives.
+  ///
+  /// This assumes that only the outermost layer (highest layer number) lies
+  /// radially outside the disks, and that all other barrel layers end in z
+  /// before the first disk. Otherwise the volumes overlap and the build fails;
+  /// such a geometry would need a split by radius instead of by layer number.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  /// @param spec    Configuration spec
+  /// @param name    Name of the resulting container node
+  ///
+  /// @returns The vertex blueprint node
+  std::shared_ptr<CylinderContainerBlueprintNode> makeShellVertex(ActsPlugins::DD4hep::BlueprintBuilder& builder,
+                                                                  const ShellVertexSpec& spec,
+                                                                  const std::string& name = "Vertex") {
+    const auto& shellPart = spec.shell.shellBarrel;
+    const auto [innerLayers, outermostLayer] = splitOutermostLayer(builder, shellPart);
+
+    auto barrel = std::make_shared<CylinderContainerBlueprintNode>(name + "CentralBarrel", AxisR);
+    barrel->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
+    for (const auto& part : spec.centralBarrel) {
+      barrel->addChild(makeGroupedBarrel(builder, part.container, part.filter, spec.shell.barrelAxes, kBarrelEnvelope));
+    }
+    if (innerLayers.has_value()) {
+      barrel->addChild(
+          makeGroupedBarrel(builder, shellPart.container, *innerLayers, spec.shell.barrelAxes, kBarrelEnvelope));
+    }
+    // The stack sorts its children by radius
+    for (const auto& passive : spec.centralBarrelPassives) {
+      barrel->addChild(makePassivePart(builder, passive));
+    }
+
+    auto shell = spec.shell;
+    shell.shellBarrel.filter = outermostLayer;
+    return makeShellTracker(builder, shell, std::move(barrel), name);
+  }
+
+  /// Make the sense wire surfaces of the IDEA drift chamber (DCH_v2 in k4geo,
+  /// DriftChamber_o1_v02), one straw surface per drift cell.
+  ///
+  /// Each cell DetElement holds its sense wire as a tube node "*_swire", but
+  /// not as a DetElement of its own. The surface lies on that wire (placement
+  /// of the cell times placement of the wire in the cell) and has the wire's
+  /// half length; its detector element takes the cell for the cellID. Its
+  /// radius is the largest distance from the wire to a corner of its cell: the
+  /// cells are nearly square, and a track crossing a cell near a corner passes
+  /// the wire at up to that distance, so with half the cell size it would miss
+  /// the surface. The layers are hyperboloids (stereo wires), so the cells are
+  /// largest at the end plates, where the radius is taken.
+  ///
+  /// The detector elements are attached to their cell DetElements, as the
+  /// BlueprintBuilder does with its elements, which keeps them alive as long as
+  /// the geometry.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  ///
+  /// @returns The sense wire surfaces
+  ///
+  /// @throws std::invalid_argument if a layer is not a hyperboloid or a cell
+  ///         has no sense wire tube
+  std::vector<std::shared_ptr<Acts::Surface>>
+  makeIDEADriftChamberWires(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
+    // DD4hep native lengths are cm, Acts works in mm
+    const double toActs = Acts::UnitConstants::cm / dd4hep::cm;
+    std::vector<std::shared_ptr<Acts::Surface>> wires;
+    for (const auto& [layerName, layer] : requireDetElement(builder, "DCH_v2").children()) {
+      const auto* hype = dynamic_cast<const TGeoHype*>(layer.placement().volume().solid().ptr());
+      if (hype == nullptr) {
+        throw std::invalid_argument(fmt::format("Drift chamber layer '{}' is not a hyperboloid", layerName));
+      }
+      const auto& cells = layer.children();
+      // Inner and outer radius of the layer at the end plates
+      const auto radiusAtEndPlate = [&](double radius, double stereoDeg) {
+        return std::hypot(radius, hype->GetDz() * std::tan(stereoDeg * std::numbers::pi / 180.));
+      };
+      const double rIn = radiusAtEndPlate(hype->GetRmin(), hype->GetStIn());
+      const double rOut = radiusAtEndPlate(hype->GetRmax(), hype->GetStOut());
+      // Circumference at the middle of the layer, 2 pi (rIn + rOut) / 2, shared by its cells
+      const double cellWidth = std::numbers::pi * (rIn + rOut) / static_cast<double>(cells.size());
+      const double wireRadius = 0.5 * std::hypot(rOut - rIn, cellWidth) * toActs;
+
+      for (const auto& [cellName, cell] : cells) {
+        const TGeoVolume* cellVolume = cell.placement().ptr()->GetVolume();
+        const TGeoNode* wire = nullptr;
+        for (int i = 0; i < cellVolume->GetNdaughters() && wire == nullptr; ++i) {
+          if (std::string_view{cellVolume->GetNode(i)->GetName()}.find("_swire") != std::string_view::npos) {
+            wire = cellVolume->GetNode(i);
+          }
+        }
+        if (wire == nullptr) {
+          throw std::invalid_argument(fmt::format("Drift chamber cell '{}' has no sense wire", cellName));
+        }
+        TGeoHMatrix wireMatrix = cell.nominal().worldTransformation();
+        wireMatrix.Multiply(wire->GetMatrix());
+        const auto [bounds, transform, thickness] = ActsPlugins::TGeoSurfaceConverter::lineComponents(
+            *wire->GetVolume()->GetShape(), wireMatrix.GetRotationMatrix(), wireMatrix.GetTranslation(), toActs);
+        if (bounds == nullptr) {
+          throw std::invalid_argument(fmt::format("Sense wire of drift chamber cell '{}' is not a tube", cellName));
+        }
+        auto element = std::make_shared<ActsPlugins::DD4hepDetectorElement>(
+            cell, transform,
+            std::make_shared<const Acts::LineBounds>(wireRadius, bounds->get(Acts::LineBounds::eHalfLengthZ)));
+        cell.addExtension<ActsPlugins::DD4hepDetectorElementExtension>(
+            new dd4hep::rec::StructExtension(ActsPlugins::DD4hepDetectorElementExtension(element)));
+        wires.push_back(element->surface().getSharedPtr());
+      }
+    }
+    return wires;
+  }
+
+  /// Make the IDEA drift chamber (DCH_v2 in k4geo): one volume, the gas
+  /// envelope of the chamber, holding the straw surfaces of all its sense
+  /// wires, see @c makeIDEADriftChamberWires.
+  ///
+  /// The volume is navigated with a TryAll policy, which tests every wire and
+  /// is slow with ~56k wires. It is only reliable for straight tracks: the
+  /// Gen3 navigator resolves the candidates once, from the straight line at
+  /// volume entry, and TryAll never invalidates them, so curved tracks miss
+  /// wires once their sagitta reaches the wire radius (about 1 m of path for
+  /// p = 10 GeV in 2 T). It is the reference for a faster policy later.
+  ///
+  /// @param builder The Blueprint builder that drives the construction
+  ///
+  /// @returns The drift chamber blueprint node
+  std::shared_ptr<BlueprintNode> makeIDEADriftChamber(ActsPlugins::DD4hep::BlueprintBuilder& builder) {
+    const auto dch = requireDetElement(builder, "DCH_v2");
+    auto volume =
+        std::make_unique<Acts::TrackingVolume>(builder.backend().passiveVolume(dch), builder.backend().nameOf(dch));
+    for (auto& wire : makeIDEADriftChamberWires(builder)) {
+      volume->addSurface(std::move(wire));
+    }
+    auto node = std::make_shared<Acts::StaticBlueprintNode>(std::move(volume));
+    node->setNavigationPolicyFactory(std::make_shared<Acts::NavigationPolicyFactory>(
+        Acts::NavigationPolicyFactory{}.add<Acts::TryAllNavigationPolicy>(Acts::TryAllNavigationPolicy::Config{})));
+    return node;
+  }
+
+  /// Make the tracker built from the k4geo VertexComplete_o1_v04 and
+  /// SiliconWrapper_o1_v02 detectors: the vertex detector inside the silicon
+  /// wrapper, with the drift chamber (DCH_v2) between the silicon wrapper
+  /// disks.
+  ///
+  /// The beampipe and the IDEA preshower are not part of it. Only tested for
+  /// IDEA_o1_v04 so far. It can probably also be used for IDEA_o2_v01 and
+  /// ALLEGRO_o1_v03/_v04 (not tested), which include the same vertex, silicon
+  /// wrapper and drift chamber files; only their sizes differ, which come
+  /// from the geometry. Limitations:
+  ///  - In ALLEGRO the silicon wrapper has a single layer instead of IDEA's
+  ///    double layer; check that the barrel envelope of
+  ///    @c IDEASiliconWrapperSpec still fits.
+  ///  - ALLEGRO_o2_v01 has a straw tube tracker instead of the drift chamber.
+  ///    A builder for it does not exist yet; with @p withDriftChamber false
+  ///    the space is only filled by a gap volume.
+  ///  - The parts around it are detector specific: ALLEGRO has no preshower,
+  ///    and in IDEA_o2_v01 the solenoid sits behind the calorimeter.
+  ///
+  /// @param builder          The Blueprint builder that drives the construction
+  /// @param withDriftChamber Whether the drift chamber sits between the silicon
+  ///                         wrapper disks; otherwise a gap volume fills it
+  /// @param centralPassives  Detector specific passive elements next to the
+  ///                         silicon wrapper disks along z, e.g. the IDEA lead
+  ///                         end plates, see @c ShellTrackerSpec::centralPassives
+  /// @param name             Name of the resulting container node
+  ///
+  /// @returns The tracker blueprint node
+  std::shared_ptr<CylinderContainerBlueprintNode>
+  makeVertexSiliconWrapperTracker(ActsPlugins::DD4hep::BlueprintBuilder& builder, bool withDriftChamber = true,
+                                  const std::vector<PassivePart>& centralPassives = {},
+                                  const std::string& name = "InnerTrackers") {
+    auto tracker = std::make_shared<CylinderContainerBlueprintNode>(name, AxisR);
+    tracker->addChild(makeShellVertex(builder, IDEAVertexSpec));
+    auto siliconWrapper = IDEASiliconWrapperSpec;
+    siliconWrapper.centralPassives = centralPassives;
+    tracker->addChild(makeShellTracker(builder, siliconWrapper,
+                                       withDriftChamber ? makeIDEADriftChamber(builder) : nullptr, "SiliconWrapper"));
+    return tracker;
+  }
+
   /// Navigation policy factory for the passive calo volumes. Each calo volume
   /// holds only a handful of explicitly added surfaces (the polygon barrel
   /// faces, or a single endcap disc). A TryAll policy (portals plus all passive
@@ -888,6 +1388,50 @@ namespace {
   std::shared_ptr<Acts::NavigationPolicyFactory> makeCaloNavigationPolicyFactory() {
     return std::make_shared<Acts::NavigationPolicyFactory>(
         Acts::NavigationPolicyFactory{}.add<Acts::TryAllNavigationPolicy>(Acts::TryAllNavigationPolicy::Config{}));
+  }
+
+  /// Move the calorimeter endcap faces out to |z| = @p minZ if they are closer
+  /// to the IP, e.g. where the calorimeter data put them inside a tracking
+  /// detector.
+  ///
+  /// The barrel faces are lengthened by the same amount, so that the gap
+  /// between their ends and the endcap discs stays as it was. As the faces are
+  /// those of the ActsGeoSvc, all later users see the moved faces.
+  ///
+  /// @param calo The calorimeter faces to adjust
+  /// @param minZ The smallest |z| of the endcap faces
+  ///
+  /// @throws std::invalid_argument if a barrel face is neither a cylinder nor a
+  ///         rectangular plane
+  void moveCaloEndcapFaces(IActsGeoSvc::CaloFaceSurfaces& calo, double minZ) {
+    if (!calo.endcapPos || !calo.endcapNeg || calo.endcapZ >= minZ) {
+      return;
+    }
+    const double shift = minZ - calo.endcapZ;
+    const auto disc = [&](double z) {
+      return Acts::Surface::makeShared<Acts::DiscSurface>(Acts::Transform3{Acts::Translation3(0., 0., z)},
+                                                          calo.endcapRMin, calo.endcapRMax);
+    };
+    calo.endcapPos = disc(minZ);
+    calo.endcapNeg = disc(-minZ);
+    calo.endcapZ = minZ;
+
+    const auto gctx = Acts::GeometryContext::dangerouslyDefaultConstruct();
+    const double barrelHalfZ = calo.barrelHalfZ + shift;
+    for (auto& face : calo.barrelFaces) {
+      const Acts::Transform3& transform = face->localToGlobalTransform(gctx);
+      if (const auto* cylinder = dynamic_cast<const Acts::CylinderBounds*>(&face->bounds()); cylinder != nullptr) {
+        face = Acts::Surface::makeShared<Acts::CylinderSurface>(transform, cylinder->get(Acts::CylinderBounds::eR),
+                                                                barrelHalfZ);
+      } else if (const auto* rectangle = dynamic_cast<const Acts::RectangleBounds*>(&face->bounds());
+                 rectangle != nullptr) {
+        face = Acts::Surface::makeShared<Acts::PlaneSurface>(
+            transform, std::make_shared<Acts::RectangleBounds>(rectangle->halfLengthX(), barrelHalfZ));
+      } else {
+        throw std::invalid_argument("moveCaloEndcapFaces: unexpected calorimeter barrel face");
+      }
+    }
+    calo.barrelHalfZ = barrelHalfZ;
   }
 
   /// Outer radius shared by the calo barrel and endcap volumes.
@@ -930,7 +1474,14 @@ namespace {
   /// (the top-level z container). The volume abuts the central region in z and
   /// extends out beyond the disc face; it shares the central radial extent so
   /// it stacks cleanly along z.
-  void addCaloEndcap(BlueprintNode& parent, const IActsGeoSvc::CaloFaceSurfaces& calo, bool positive) {
+  ///
+  /// @param parent    The top-level z container
+  /// @param calo      The calorimeter faces
+  /// @param positive  Whether to add the endcap at positive or negative z
+  /// @param minZInner Smallest |z| at which the volume may start, for a central
+  ///                  region reaching beyond the calo barrel volume in z
+  void addCaloEndcap(BlueprintNode& parent, const IActsGeoSvc::CaloFaceSurfaces& calo, bool positive,
+                     double minZInner = 0.) {
     const auto& disc = positive ? calo.endcapPos : calo.endcapNeg;
     if (!disc) {
       return;
@@ -941,7 +1492,7 @@ namespace {
     // top-level z-stack sees a small gap rather than an overlap. The endcap
     // disc (at endcapZ, which the surface builder keeps clear of the barrel)
     // then sits comfortably inside the volume.
-    const double zInner = calo.barrelHalfZ + 2 * pad;
+    const double zInner = std::max(calo.barrelHalfZ + 2 * pad, minZInner);
     const double zOuter = calo.endcapZ + 10_mm; // beyond the disc face
     const double halfZ = std::max(5_mm, (zOuter - zInner) / 2.0);
     const double zc = (zInner + zOuter) / 2.0;
@@ -1250,6 +1801,62 @@ namespace CLD_o2_v07 {
     Blueprints::addCaloEndcap(world, calo, /*positive=*/true);
   }
 } // namespace CLD_o2_v07
+
+namespace IDEA_o1_v04 {
+  void populateBlueprint(const std::string& detName, Acts::Blueprint& root,
+                         ActsPlugins::DD4hep::BlueprintBuilder& builder, IActsGeoSvc::CaloFaceSurfaces& calo) {
+    // Build the tracker detectors as radial children of the supplied
+    // container.
+    auto buildTrackers = [&](ContainerBlueprintNode& outer) {
+      // The beampipe reaches down to r = 0, so it cannot share a z-stack with
+      // the preshower endcaps and stays outside the preshower shell.
+      Blueprints::addCylindricalBeampipe(outer);
+      // In IDEA_o1_v04 the solenoid sits between the silicon wrapper and the
+      // preshower barrel, and in z between the preshower endcaps. It is a
+      // passive volume of the size of its envelope. With First the gap below
+      // it goes to the tracker, so that its inner face stays at the coil.
+      auto trackersAndSolenoid = std::make_shared<CylinderContainerBlueprintNode>("TrackersAndSolenoid", AxisR);
+      trackersAndSolenoid->setAttachmentStrategy(Acts::VolumeAttachmentStrategy::First);
+      // The lead end plates (EndPlateAbsorber_o1_v01, |z| = 2350-2354 mm,
+      // r = 380-2030 mm) sit behind the outer silicon wrapper disks.
+      trackersAndSolenoid->addChild(Blueprints::makeVertexSiliconWrapperTracker(
+          builder, true, {{"", "EndPlateAbsorber_negative"}, {"", "EndPlateAbsorber_positive"}}));
+      trackersAndSolenoid->addChild(builder.makePassiveElement(Blueprints::requireDetElement(builder, "Solenoid")));
+      // The preshower barrel encloses the tracker and the solenoid, with the
+      // preshower endcaps on either side of them in z.
+      outer.addChild(Blueprints::makeShellTracker(builder, Blueprints::IDEAPreshowerSpec,
+                                                  std::move(trackersAndSolenoid), "Preshower"));
+    };
+
+    // The preshower endcaps reach |z| = 2506 mm (2508.5 mm with their
+    // envelope), beyond the nominal calorimeter endcap face at 2500 mm, as some
+    // preshower chambers overlap the dual-readout towers in k4geo. Keep the
+    // preshower whole and move the calorimeter faces behind it.
+    Blueprints::moveCaloEndcapFaces(calo, 2510_mm);
+
+    if (calo.empty()) {
+      // No calorimeter face: keep the purely radial layout.
+      auto& outer = root.addCylinderContainer(detName, AxisR);
+      buildTrackers(outer);
+      return;
+    }
+
+    // The calorimeter wraps everything else, so the top level is a z-stack
+    // [calo -endcap | central (trackers, solenoid, preshower + calo barrel) |
+    // calo +endcap], as for CLD. The preshower endcaps reach |z| = 2508.5 mm,
+    // beyond the calo barrel volume, so the calo endcap volumes start only just
+    // in front of their discs.
+    auto& world = root.addCylinderContainer(detName, AxisZ);
+    const double caloEndcapZInner = calo.endcapZ - 1_mm;
+    Blueprints::addCaloEndcap(world, calo, /*positive=*/false, caloEndcapZInner);
+    auto& central = world.addCylinderContainer(detName + "Central", AxisR);
+    buildTrackers(central);
+    if (!calo.barrelFaces.empty()) {
+      Blueprints::addCaloBarrel(central, calo);
+    }
+    Blueprints::addCaloEndcap(world, calo, /*positive=*/true, caloEndcapZInner);
+  }
+} // namespace IDEA_o1_v04
 } // namespace FCCee
 
 namespace LUXE {
