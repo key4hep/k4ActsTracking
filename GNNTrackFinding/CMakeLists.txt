@@ -59,9 +59,14 @@ gaudi_add_module(GNNTrackingTrackFinding
     TBB::tbb
     ROOT::Physics
 )
-# Newer ACTS versions expose vecmem::cuda::stream_wrapper in the GNN plugin's
-# ExecutionContext, which is used directly in OnnxMetricLearning.cpp
-if(TARGET vecmem::cuda)
+# With CUDA, the GNN plugin's ExecutionContext carries a vecmem::cuda::stream_wrapper,
+# which OnnxMetricLearning.cpp uses directly. Acts::PluginGnn only links vecmem::cuda
+# privately, so link it here.
+get_target_property(_acts_gnn_defs Acts::PluginGnn INTERFACE_COMPILE_DEFINITIONS)
+if(_acts_gnn_defs AND "ACTS_GNN_WITH_CUDA" IN_LIST _acts_gnn_defs)
+  if(NOT TARGET vecmem::cuda)
+    message(FATAL_ERROR "Acts::PluginGnn was built with CUDA, but vecmem::cuda is not available")
+  endif()
   target_link_libraries(GNNTrackingTrackFinding PRIVATE vecmem::cuda)
 endif()
 # NOTE: the GNNTrackFinding/include directory comes in via the usage
