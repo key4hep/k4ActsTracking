@@ -47,7 +47,7 @@
 #include <Acts/Vertexing/AdaptiveMultiVertexFitter.hpp>
 #include <Acts/Vertexing/GaussianTrackDensity.hpp>
 #include <Acts/Vertexing/HelicalTrackLinearizer.hpp>
-#include <Acts/Vertexing/IVertexFinder.hpp>
+#include <Acts/Vertexing/IVertexSeeder.hpp>
 #include <Acts/Vertexing/ImpactPointEstimator.hpp>
 #include <Acts/Vertexing/TrackAtVertex.hpp>
 #include <Acts/Vertexing/TrackDensityVertexFinder.hpp>
@@ -236,7 +236,7 @@ struct VertexFindingAlg final
 
 private:
   /// The seeder selected by the Seeder property, or nullptr for an unknown name
-  std::shared_ptr<const Acts::IVertexFinder> makeSeeder() const;
+  std::shared_ptr<const Acts::IVertexSeeder> makeSeeder() const;
 
   SmartIF<IGeoSvc> m_geoSvc;
 
@@ -385,7 +385,7 @@ StatusCode VertexFindingAlg::initialize() {
   return StatusCode::SUCCESS;
 }
 
-std::shared_ptr<const Acts::IVertexFinder> VertexFindingAlg::makeSeeder() const {
+std::shared_ptr<const Acts::IVertexSeeder> VertexFindingAlg::makeSeeder() const {
   // Both configs derive the squared d0 cut the seeder applies from the
   // significance only when they are constructed.
   const double maxD0Significance = m_seedMaxD0Significance;
