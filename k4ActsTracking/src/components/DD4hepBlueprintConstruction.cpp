@@ -25,6 +25,7 @@
 #include <Acts/Geometry/BlueprintNode.hpp>
 #include <Acts/Geometry/ContainerBlueprintNode.hpp>
 #include <Acts/Geometry/CuboidVolumeBounds.hpp>
+#include <Acts/Geometry/CylinderPortalShell.hpp>
 #include <Acts/Geometry/CylinderVolumeBounds.hpp>
 #include <Acts/Geometry/Extent.hpp>
 #include <Acts/Geometry/LayerBlueprintNode.hpp>
@@ -52,6 +53,7 @@
 #include <memory>
 #include <optional>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -269,25 +271,46 @@ const auto kDiscMaterialBinning =
     std::pair{Acts::AxisSpec::DeferredEquidistant(50, AxisR), Acts::AxisSpec::DeferredEquidistant(20, AxisPhi)};
 
 namespace {
+  /// The material key of @p face designated by the node @p name:
+  /// "<name>_<face>", e.g. "Beampipe_Material_OuterCylinder" (same scheme as
+  /// the ACTS OpenDataDetector blueprint). The face is part of the key because
+  /// one designator node may configure more than one face.
+  std::string materialKey(const std::string& name, Acts::CylinderVolumeBounds::Face face) {
+    std::ostringstream key;
+    key << name << "_" << face;
+    return key.str();
+  }
+
   /// Wrap @p child in a material designator marking @p face of the child's
   /// volume as a receiver for the projected material.
   ///
   /// The binning follows from the face: cylindrical faces are binned in
   /// (rphi, z), disc faces in (r, phi).
   ///
+  /// With @p keyed, the face gets the stable material key from
+  /// @c materialKey. A material map then finds the face by this key instead of
+  /// by its GeometryIdentifier, so the map stays valid when the blueprint tree
+  /// changes elsewhere (other volumes added or removed, which renumbers the
+  /// volume ids). The designator name then has to be unique in the detector:
+  /// ACTS rejects duplicate keys when the geometry is built.
+  ///
   /// @param child The node whose volume face should receive material
-  /// @param name  Name of the designator node (used for debugging only)
+  /// @param name  Name of the designator node; with @p keyed also the base of
+  ///              the material key
   /// @param face  The face to designate
+  /// @param keyed Whether to give the face a material key; without one (the
+  ///              default) the map refers to it by GeometryIdentifier
   ///
   /// @returns The designator node, to be added in place of @p child
   std::shared_ptr<BlueprintNode> withMaterial(std::shared_ptr<BlueprintNode> child, const std::string& name,
-                                              Acts::CylinderVolumeBounds::Face face) {
+                                              Acts::CylinderVolumeBounds::Face face, bool keyed = false) {
     using enum Acts::CylinderVolumeBounds::Face;
     const auto& [loc0, loc1] =
         (face == InnerCylinder || face == OuterCylinder) ? kCylinderMaterialBinning : kDiscMaterialBinning;
 
     auto designator = std::make_shared<Acts::MaterialDesignatorBlueprintNode>(name);
-    designator->configureFace(face, loc0, loc1);
+    designator->configureFace(face, loc0, loc1,
+                              keyed ? std::optional<std::string>{materialKey(name, face)} : std::nullopt);
     designator->addChild(std::move(child));
     return designator;
   }
@@ -310,6 +333,12 @@ struct LayerMaterial {
   /// The default (an empty regex) matches no layer name, so every layer is
   /// designated.
   std::regex skipInnermost{};
+
+  /// Whether every designated layer face gets a stable material key, see
+  /// @c withMaterial. The key is "<label>_<layer name>_Material_<face>",
+  /// with the label passed to @c designateLayers. Off by default, so the
+  /// detectors that do not ask for keys keep their GeometryIdentifier maps.
+  bool keyed = false;
 };
 
 namespace {
@@ -343,7 +372,7 @@ namespace {
       if (!material.has_value() || std::regex_match(layerName, material->skipInnermost)) {
         return node;
       }
-      return withMaterial(std::move(node), fmt::format("{}_{}_Material", label, layerName), face);
+      return withMaterial(std::move(node), fmt::format("{}_{}_Material", label, layerName), face, material->keyed);
     };
   }
 
