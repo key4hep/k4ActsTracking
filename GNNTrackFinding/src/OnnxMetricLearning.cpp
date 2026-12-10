@@ -29,6 +29,7 @@
 
 #ifdef ACTS_GNN_WITH_CUDA
 #include <cuda_runtime.h>
+#include <vecmem/utils/cuda/stream_wrapper.hpp>
 #endif
 
 #include <fmt/format.h>
@@ -414,9 +415,9 @@ ActsPlugins::PipelineTensors OnnxMetricLearning::operator()(std::vector<float>& 
 #ifdef ACTS_GNN_WITH_CUDA
     const auto nbytes = downstreamValues.size() * sizeof(float);
     const auto status =
-        execContext.stream.has_value()
+        execContext.stream != nullptr
             ? cudaMemcpyAsync(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice,
-                              *execContext.stream)
+                              static_cast<cudaStream_t>(execContext.stream->stream()))
             : cudaMemcpy(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice);
     if (status != cudaSuccess) {
       throw std::runtime_error(fmt::format("Failed to copy node features to CUDA: {}", cudaGetErrorString(status)));
