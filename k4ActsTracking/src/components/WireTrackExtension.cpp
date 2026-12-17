@@ -62,10 +62,10 @@
 #include "DDRec/SurfaceManager.h"
 
 #include <Acts/Definitions/Units.hpp>
+#include <Acts/EventData/BoundTrackParameters.hpp>
 #include <Acts/EventData/ParticleHypothesis.hpp>
 #include <Acts/EventData/SourceLink.hpp>
 #include <Acts/EventData/TrackContainer.hpp>
-#include <Acts/EventData/TrackParameters.hpp>
 #include <Acts/EventData/VectorMultiTrajectory.hpp>
 #include <Acts/EventData/VectorTrackContainer.hpp>
 #include <Acts/Geometry/GeometryContext.hpp>
@@ -137,9 +137,9 @@ void calibrate(const Acts::GeometryContext&, const Acts::CalibrationContext&, co
   const Measurement& m = *sourceLink.get<MeasurementSourceLink>().measurement;
   trackState.setUncalibratedSourceLink(Acts::SourceLink{sourceLink});
   if (m.dimension == 1) {
-    Acts::ActsVector<1> value;
+    Acts::Vector<1> value;
     value << m.value[0];
-    Acts::ActsSquareMatrix<1> cov;
+    Acts::SquareMatrix<1> cov;
     cov << m.covariance(0, 0);
     trackState.allocateCalibrated(value, cov);
     trackState.setProjectorSubspaceIndices(std::array<Acts::BoundIndices, 1>{Acts::eBoundLoc0});
@@ -458,11 +458,11 @@ private:
     const double charge = (s.omega > 0 ? 1. : -1.) * (m_bz > 0 ? 1. : -1.);
     const double qOverP = charge / (pT / std::sin(theta)) / 1_GeV;
 
-    Acts::BoundSquareMatrix cov = Acts::BoundSquareMatrix::Zero();
+    Acts::BoundMatrix cov = Acts::BoundMatrix::Zero();
     cov(Acts::eBoundLoc0, Acts::eBoundLoc0) = std::pow(1_mm, 2);
     cov(Acts::eBoundLoc1, Acts::eBoundLoc1) = std::pow(1_mm, 2);
-    cov(Acts::eBoundPhi, Acts::eBoundPhi) = std::pow(0.01, 2);
-    cov(Acts::eBoundTheta, Acts::eBoundTheta) = std::pow(0.01, 2);
+    cov(Acts::eBoundDir0, Acts::eBoundDir0) = std::pow(0.01, 2);
+    cov(Acts::eBoundDir1, Acts::eBoundDir1) = std::pow(0.01, 2);
     cov(Acts::eBoundQOverP, Acts::eBoundQOverP) = std::pow(0.1 * qOverP, 2);
     cov(Acts::eBoundTime, Acts::eBoundTime) = std::pow(1_ns, 2);
 
@@ -639,12 +639,12 @@ private:
       }
       // multiple scattering in the wire-tracker bulk along the step (Highland without log term)
       auto cov = *pred->predicted.covariance();
-      const double theta = pred->predicted.parameters()[Acts::eBoundTheta];
+      const double theta = pred->predicted.parameters()[Acts::eBoundDir1];
       const double mass = state.particleHypothesis().mass() / 1_GeV;
       const double beta = p / std::hypot(p, mass);
       const double theta0sq = std::pow(0.0136 / (beta * p), 2) * pred->pathLength * m_bulkXOverX0PerMm;
-      cov(Acts::eBoundTheta, Acts::eBoundTheta) += theta0sq;
-      cov(Acts::eBoundPhi, Acts::eBoundPhi) += theta0sq / std::pow(std::sin(theta), 2);
+      cov(Acts::eBoundDir1, Acts::eBoundDir1) += theta0sq;
+      cov(Acts::eBoundDir0, Acts::eBoundDir0) += theta0sq / std::pow(std::sin(theta), 2);
       Acts::BoundTrackParameters predicted(pred->predicted.referenceSurface().getSharedPtr(),
                                            pred->predicted.parameters(), cov, state.particleHypothesis());
       pred->predicted = predicted;
@@ -667,7 +667,7 @@ private:
       const double s = cov(Acts::eBoundLoc0, Acts::eBoundLoc0) + m.covariance(0, 0);
       const Acts::BoundVector gain = cov.col(Acts::eBoundLoc0) / s;
       Acts::BoundVector updated = predicted.parameters() + gain * r;
-      Acts::BoundSquareMatrix updatedCov = cov - gain * cov.row(Acts::eBoundLoc0);
+      Acts::BoundMatrix updatedCov = cov - gain * cov.row(Acts::eBoundLoc0);
       state = Acts::BoundTrackParameters(m.surface, updated, updatedCov, state.particleHypothesis());
       pathOffset = m.pathLength;
       result.push_back(std::move(m));
@@ -769,7 +769,7 @@ private:
     Acts::KalmanFitterOptions<Trajectory> options(m_gctx, m_mctx, m_cctx, extensions, propagatorOptions,
                                                   &start.referenceSurface(), m_multipleScattering, m_energyLoss);
     // the perigee is always in front of the first measurement
-    options.referenceSurfaceStrategy = Acts::KalmanFitterTargetSurfaceStrategy::first;
+    options.referenceSurfaceStrategy = Acts::TrackExtrapolationStrategy::first;
 
     auto container = std::make_shared<TrackContainer>(std::make_shared<Acts::VectorTrackContainer>(),
                                                       std::make_shared<Acts::VectorMultiTrajectory>());
@@ -796,7 +796,7 @@ private:
     std::vector<Anchor> result{{0., 0., perigeeParameters(fit)}};
     const auto track = fit.container->getTrack(fit.trackIndex);
     for (const auto& ts : track.trackStatesReversed()) {
-      if (!ts.hasSmoothed() || !ts.typeFlags().test(Acts::TrackStateFlag::MeasurementFlag)) {
+      if (!ts.hasSmoothed() || !ts.typeFlags().test(Acts::TrackStateFlag::HasMeasurement)) {
         continue;
       }
       const auto& m = *ts.getUncalibratedSourceLink().template get<MeasurementSourceLink>().measurement;
@@ -852,8 +852,8 @@ private:
     const auto track = fit.container->getTrack(fit.trackIndex);
     double logDet = 0., chi2 = 0.;
     for (const auto& ts : track.trackStatesReversed()) {
-      if (!ts.typeFlags().test(Acts::TrackStateFlag::MeasurementFlag) ||
-          ts.typeFlags().test(Acts::TrackStateFlag::OutlierFlag) || !ts.hasPredicted()) {
+      if (!ts.typeFlags().test(Acts::TrackStateFlag::HasMeasurement) ||
+          ts.typeFlags().test(Acts::TrackStateFlag::IsOutlier) || !ts.hasPredicted()) {
         continue;
       }
       const auto& m = *ts.getUncalibratedSourceLink().template get<MeasurementSourceLink>().measurement;
@@ -893,7 +893,7 @@ private:
       });
     };
     const auto& perigee = anchors.front().parameters;
-    const double cotTheta = 1. / std::tan(perigee.parameters()[Acts::eBoundTheta]);
+    const double cotTheta = 1. / std::tan(perigee.parameters()[Acts::eBoundDir1]);
     const double z0 = perigee.position(m_gctx).z();
 
     std::map<std::uint64_t, std::pair<double, Measurement>> best; // sensor -> (chi2, measurement)
@@ -957,7 +957,7 @@ private:
   }
 
   // ---------------------------------------------------------------------------------------------
-  void writeTrack(const FitResult& fit, const std::vector<Measurement>& measurements, TrackColl& out) const {
+  void writeTrack(const FitResult& fit, const std::vector<Measurement>& /*measurements*/, TrackColl& out) const {
     const auto track = fit.container->getTrack(fit.trackIndex);
     auto edmTrack = out.create();
     edmTrack.setChi2(track.chi2());
@@ -966,7 +966,7 @@ private:
 
     std::optional<Acts::BoundTrackParameters> first, last;
     for (const auto& ts : track.trackStatesReversed()) {
-      if (!ts.typeFlags().test(Acts::TrackStateFlag::MeasurementFlag) || !ts.hasSmoothed()) {
+      if (!ts.typeFlags().test(Acts::TrackStateFlag::HasMeasurement) || !ts.hasSmoothed()) {
         continue;
       }
       const auto& m = *ts.getUncalibratedSourceLink().template get<MeasurementSourceLink>().measurement;
@@ -992,7 +992,7 @@ private:
     edm4hep::TrackState state;
     state.location = location;
     const auto& p = params.parameters();
-    const double phi = p[Acts::eBoundPhi], theta = p[Acts::eBoundTheta], qOverP = p[Acts::eBoundQOverP] * 1_GeV;
+    const double phi = p[Acts::eBoundDir0], theta = p[Acts::eBoundDir1], qOverP = p[Acts::eBoundQOverP] * 1_GeV;
     const double c = 0.299792458e-3 * m_bz; // omega = c * (q/p) / sin(theta)
 
     // perigee parameters w.r.t. the origin for AtIP, reference point = parameter position otherwise
@@ -1017,14 +1017,14 @@ private:
 
     if (params.covariance()) {
       // rows: edm4hep d0, phi, omega, z0, tanLambda; columns: ACTS loc0, loc1, phi, theta, q/p
-      Acts::ActsMatrix<5, 5> J = Acts::ActsMatrix<5, 5>::Zero();
+      Acts::Matrix<5, 5> J = Acts::Matrix<5, 5>::Zero();
       J(0, 0) = d0Sign;
       J(1, 2) = 1.;
       J(2, 3) = -c * qOverP * std::cos(theta) / std::pow(std::sin(theta), 2);
       J(2, 4) = c / std::sin(theta) * 1_GeV;
       J(3, 1) = 1.;
       J(4, 3) = -1. / std::pow(std::sin(theta), 2);
-      const Acts::ActsSquareMatrix<5> cov = J * params.covariance()->topLeftCorner<5, 5>() * J.transpose();
+      const Acts::SquareMatrix<5> cov = J * params.covariance()->topLeftCorner<5, 5>() * J.transpose();
       using P = edm4hep::TrackParams;
       const P idx[5] = {P::d0, P::phi, P::omega, P::z0, P::tanLambda};
       for (int i = 0; i < 5; ++i) {
@@ -1118,7 +1118,7 @@ private:
   std::vector<std::shared_ptr<Acts::CylinderSurface>> m_bulkCylinders;
   double m_bz = 0.;
 
-  Acts::GeometryContext m_gctx;
+  Acts::GeometryContext m_gctx = Acts::GeometryContext::dangerouslyDefaultConstruct();
   Acts::MagneticFieldContext m_mctx;
   Acts::CalibrationContext m_cctx;
 };

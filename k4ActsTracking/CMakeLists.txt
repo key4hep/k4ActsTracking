@@ -37,6 +37,9 @@ install(TARGETS k4ActsTracking
 )
 
 set(_plugin_sources
+  src/components/SenseWireHitTruthSmearing.cpp
+  src/components/TruthSiTracks.cpp
+  src/components/WireTrackExtension.cpp
   src/components/ACTSDuplicateRemoval.cxx
   src/components/ActsGeoSvc.cpp
   src/components/FilterTracksAlg.cxx

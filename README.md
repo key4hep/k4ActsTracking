@@ -83,6 +83,9 @@ The Gaudi plugin module `k4ActsTrackingPlugins` provides, among others:
 * **`CKFTrackingFromSeedsAlg`** — runs the same CKF, but seeded from an existing
   input track collection (e.g. candidates from an upstream pattern-recognition
   stage) instead of the internal seed finder.
+* **`WireTrackExtension`** — extends silicon tracks into the ALLEGRO drift chamber
+  or straw tube tracker. See the [ALLEGRO example](k4ActsTracking/examples/allegro/README.md)
+  for the original study and optional truth inputs.
 * **`MaterialRecordingAlg`** — records the material along straight
   (geantino) rays through the DD4hep geometry, using the TGeo navigator, up to
   the calorimeter face, in the format `MaterialMappingAlg` reads. Needs no
