@@ -29,8 +29,10 @@
 
 #ifdef ACTS_GNN_WITH_CUDA
 #include <cuda_runtime.h>
-#include <vecmem/utils/cuda/stream_wrapper.hpp>
 #endif
+
+#include <vecmem/containers/data/vector_view.hpp>
+#include <vecmem/utils/copy.hpp>
 
 #include <fmt/format.h>
 #include <fmt/ostream.h>
@@ -412,19 +414,17 @@ ActsPlugins::PipelineTensors OnnxMetricLearning::operator()(std::vector<float>& 
   if (!execContext.device.isCuda()) {
     std::copy(downstreamValues.begin(), downstreamValues.end(), downstreamNodeTensor.data());
   } else {
-#ifdef ACTS_GNN_WITH_CUDA
-    const auto nbytes = downstreamValues.size() * sizeof(float);
-    const auto status =
-        execContext.stream != nullptr
-            ? cudaMemcpyAsync(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice,
-                              static_cast<cudaStream_t>(execContext.stream->stream()))
-            : cudaMemcpy(downstreamNodeTensor.data(), downstreamValues.data(), nbytes, cudaMemcpyHostToDevice);
-    if (status != cudaSuccess) {
-      throw std::runtime_error(fmt::format("Failed to copy node features to CUDA: {}", cudaGetErrorString(status)));
+    // Upload through the context's vecmem copy object, which issues the copy on
+    // the context's CUDA stream. downstreamValues is pageable host memory, so
+    // the copy has read it by the time the call returns and the buffer may go
+    // out of scope right after, no need to wait on the event.
+    if (execContext.copy == nullptr) {
+      throw std::runtime_error("CUDA execution context has no vecmem copy object to upload the node features with");
     }
-#else
-    throw std::runtime_error("cannot run on CUDA, k4ActsTracking/ACTS was built without CUDA support");
-#endif
+    const auto size = static_cast<unsigned int>(downstreamValues.size());
+    (*execContext.copy)(vecmem::ignore_event, vecmem::data::vector_view<const float>(size, downstreamValues.data()),
+                        vecmem::data::vector_view<float>(size, downstreamNodeTensor.data()),
+                        vecmem::copy::type::host_to_device);
   }
 
   auto actsEdgeList = ActsPlugins::detail::torchToActsTensor<int64_t>(edgeList, execContext);
