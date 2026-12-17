@@ -1,3 +1,25 @@
+/*
+ * Copyright (c) 2014-2024 Key4hep-Project.
+ *
+ * This file is part of Key4hep.
+ * See https://key4hep.github.io/key4hep-doc/ for further info.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Original ALLEGROTracking implementation by Oliver Kortner and Julia Okfen
+// (Max Planck Institute for Physics), 6 December 2026. See examples/allegro/README.md.
+
 // Extension of silicon tracks into a wire tracker (ALLEGRO drift chamber or straw tube tracker) with ACTS.
 //
 // For every input silicon track:
@@ -25,9 +47,9 @@
 
 #include "edm4hep/SenseWireHitCollection.h"
 #include "edm4hep/TrackCollection.h"
-#include "podio/UserDataCollection.h"
 #include "edm4hep/TrackerHitPlane.h"
 #include "edm4hep/TrackerHitPlaneCollection.h"
+#include "podio/UserDataCollection.h"
 
 #include "Gaudi/Accumulators.h"
 #include "Gaudi/Property.h"
@@ -67,11 +89,11 @@
 #include <ActsPlugins/DD4hep/DD4hepFieldAdapter.hpp>
 
 #include <algorithm>
-#include <map>
-#include <set>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <tuple>
 #include <vector>
 
@@ -99,9 +121,9 @@ struct Measurement {
   Acts::Vector2 value = Acts::Vector2::Zero();
   Acts::SquareMatrix2 covariance = Acts::SquareMatrix2::Identity();
   int dimension = 2;
-  double driftRadius = 0.;  // unsigned measured drift radius (wire only)
-  int leftRight = 0;        // sign of the drift radius (wire only), 0 if not yet assigned
-  double pathLength = 0.;   // along the track from the perigee, used for ordering
+  double driftRadius = 0.; // unsigned measured drift radius (wire only)
+  int leftRight = 0;       // sign of the drift radius (wire only), 0 if not yet assigned
+  double pathLength = 0.;  // along the track from the perigee, used for ordering
   edm4hep::TrackerHit hit = edm4hep::TrackerHit::makeEmpty();
 };
 
@@ -158,7 +180,7 @@ std::shared_ptr<const Acts::ISurfaceMaterial> slab(const Acts::Material& materia
   return std::make_shared<Acts::HomogeneousSurfaceMaterial>(Acts::MaterialSlab(material, xOverX0 * material.X0()));
 }
 
-}  // namespace
+} // namespace
 
 using TrackColl = edm4hep::TrackCollection;
 using WireHitColl = edm4hep::SenseWireHitCollection;
@@ -166,16 +188,14 @@ using SiHitColl = edm4hep::TrackerHitPlaneCollection;
 using SiHitColls = std::vector<const SiHitColl*>;
 using LikelihoodColl = podio::UserDataCollection<double>;
 
-struct WireTrackExtension final
-    : k4FWCore::MultiTransformer<std::tuple<TrackColl, TrackColl, LikelihoodColl>(const TrackColl&, const WireHitColl&,
-                                                                                   const SiHitColls&)> {
+struct WireTrackExtension final : k4FWCore::MultiTransformer<std::tuple<TrackColl, TrackColl, LikelihoodColl>(
+                                      const TrackColl&, const WireHitColl&, const SiHitColls&)> {
   WireTrackExtension(const std::string& name, ISvcLocator* svcLoc)
       : MultiTransformer(name, svcLoc,
                          {KeyValues("InputSiTracks", {"ConformalSiTracks"}),
                           KeyValues("InputWireHits", {"DCHTruthDigis"}),
                           KeyValues("InputSiHits", {"VTXBDigis", "VTXDDigis", "SiWrBDigis", "SiWrDDigis"})},
-                         {KeyValues("OutputSiTracks", {"SiRefitTracks"}),
-                          KeyValues("OutputTracks", {"SiWireTracks"}),
+                         {KeyValues("OutputSiTracks", {"SiRefitTracks"}), KeyValues("OutputTracks", {"SiWireTracks"}),
                           // per SiWireTracks entry two values: sum over the measurements of ln det S and of
                           // r^T S^-1 r (r, S: predicted residual and its covariance in the forward filter);
                           // -2 ln L = chi2 + sum ln det S (likelihood-ratio tests of mass hypotheses)
@@ -235,9 +255,10 @@ struct WireTrackExtension final
       }
       return cylinders;
     };
-    m_passiveCylinders = makeCylinders(m_passiveRadii.value(), m_passiveHalfLengths.value(), m_passiveXOverX0.value(), 1);
-    m_bulkCylinders = makeCylinders(m_bulkRadii.value(), m_bulkHalfLengths.value(), m_bulkXOverX0.value(),
-                                    m_passiveRadii.size() + 1);
+    m_passiveCylinders =
+        makeCylinders(m_passiveRadii.value(), m_passiveHalfLengths.value(), m_passiveXOverX0.value(), 1);
+    m_bulkCylinders =
+        makeCylinders(m_bulkRadii.value(), m_bulkHalfLengths.value(), m_bulkXOverX0.value(), m_passiveRadii.size() + 1);
     return StatusCode::SUCCESS;
   }
 
@@ -289,8 +310,8 @@ struct WireTrackExtension final
 private:
   // ---------------------------------------------------------------------------------------------
   void processTrack(const edm4hep::Track& siTrack, const WireHitColl& wireHits,
-                    const std::vector<edm4hep::TrackerHitPlane>& siCandidates, TrackColl& siOut,
-                    TrackColl& combinedOut, LikelihoodColl& likelihood) const {
+                    const std::vector<edm4hep::TrackerHitPlane>& siCandidates, TrackColl& siOut, TrackColl& combinedOut,
+                    LikelihoodColl& likelihood) const {
     ++m_nSiTracks;
     const auto start = startParameters(siTrack);
     if (!start) {
@@ -433,7 +454,7 @@ private:
     const Acts::Vector3 pca = ref + Acts::Vector3(-s.D0 * std::sin(s.phi), s.D0 * std::cos(s.phi), s.Z0);
     const double theta = std::atan2(1., s.tanLambda);
     const Acts::Vector3 dir(std::cos(s.phi) * std::sin(theta), std::sin(s.phi) * std::sin(theta), std::cos(theta));
-    const double pT = 0.299792458e-3 * std::abs(m_bz) / std::abs(s.omega);  // GeV, omega in 1/mm
+    const double pT = 0.299792458e-3 * std::abs(m_bz) / std::abs(s.omega); // GeV, omega in 1/mm
     const double charge = (s.omega > 0 ? 1. : -1.) * (m_bz > 0 ? 1. : -1.);
     const double qOverP = charge / (pT / std::sin(theta)) / 1_GeV;
 
@@ -446,8 +467,8 @@ private:
     cov(Acts::eBoundTime, Acts::eBoundTime) = std::pow(1_ns, 2);
 
     auto perigee = Acts::Surface::makeShared<Acts::PerigeeSurface>(Acts::Vector3::Zero());
-    auto params = Acts::BoundTrackParameters::create(m_gctx, perigee, Acts::Vector4(pca.x(), pca.y(), pca.z(), 0.),
-                                                     dir, qOverP, cov, particleHypothesis());
+    auto params = Acts::BoundTrackParameters::create(m_gctx, perigee, Acts::Vector4(pca.x(), pca.y(), pca.z(), 0.), dir,
+                                                     qOverP, cov, particleHypothesis());
     if (!params.ok()) {
       return std::nullopt;
     }
@@ -468,7 +489,7 @@ private:
     m.surface->assignGeometryId(Acts::GeometryIdentifier().withVolume(kSiliconVolume).withSensitive(index));
     m.surface->assignSurfaceMaterial(slab(silicon(), siliconXOverX0(hit.getCellID())));
     m.dimension = 2;
-    m.value = Acts::Vector2::Zero();  // the plane is centred on the hit
+    m.value = Acts::Vector2::Zero(); // the plane is centred on the hit
     m.covariance = Acts::SquareMatrix2::Zero();
     m.covariance(0, 0) = std::pow(hit.getDu(), 2);
     m.covariance(1, 1) = std::pow(hit.getDv(), 2);
@@ -487,7 +508,7 @@ private:
       }
     }
     if (m_surfaceMap != nullptr) {
-      const auto it = m_surfaceMap->find(cellID & 0xffffffff);  // volume ID, as in DDPlanarDigi
+      const auto it = m_surfaceMap->find(cellID & 0xffffffff); // volume ID, as in DDPlanarDigi
       if (it != m_surfaceMap->end()) {
         const auto* s = it->second;
         const double xOverX0 = s->innerThickness() / s->innerMaterial().radiationLength() +
@@ -503,10 +524,10 @@ private:
 
   /// Prediction of the track on the StrawSurface of a wire hit
   struct WirePrediction {
-    Measurement measurement;  // surface and hit filled, sign and value not yet
+    Measurement measurement; // surface and hit filled, sign and value not yet
     Acts::BoundTrackParameters predicted;
     double pathLength;
-    double alongWire;  // coordinate of the measured position along the wire
+    double alongWire; // coordinate of the measured position along the wire
   };
 
   std::optional<WirePrediction> predict(const Acts::BoundTrackParameters& track, const edm4hep::SenseWireHit& hit,
@@ -530,7 +551,8 @@ private:
     transform.translation() = centre;
 
     Measurement m;
-    m.surface = Acts::Surface::makeShared<Acts::StrawSurface>(transform, m_strawRadius.value(), m_wireHalfLength.value());
+    m.surface =
+        Acts::Surface::makeShared<Acts::StrawSurface>(transform, m_strawRadius.value(), m_wireHalfLength.value());
     m.surface->assignGeometryId(Acts::GeometryIdentifier().withVolume(kWireVolume).withSensitive(index));
     m.isWire = true;
     m.hit = hit;
@@ -577,7 +599,7 @@ private:
     Measurement& m = p->measurement;
     m.leftRight = p->predicted.parameters()[Acts::eBoundLoc0] >= 0 ? 1 : -1;
     if (m_useTruthLeftRight && hit.getType() != 0) {
-      m.leftRight = hit.getType();  // diagnostics only, see SenseWireHitTruthSmearing
+      m.leftRight = hit.getType(); // diagnostics only, see SenseWireHitTruthSmearing
     }
     m.pathLength = p->pathLength;
     setWireValue(m, p->alongWire);
@@ -654,7 +676,7 @@ private:
     // undecided sides: take them from a fit of all hits (prediction of the smoothed track) later
     for (auto& m : result) {
       if (m.leftRight == 0) {
-        m.leftRight = 1;  // placeholder sign, value stays 0 +- r until re-association
+        m.leftRight = 1; // placeholder sign, value stays 0 +- r until re-association
         m.value[0] = 0.;
       }
     }
@@ -666,7 +688,7 @@ private:
     const Acts::Vector3 pos = track.position(m_gctx);
     const Acts::Vector3 dir = track.direction();
     const double pT = track.transverseMomentum() / 1_GeV;
-    const double radius = pT / (0.299792458e-3 * std::abs(m_bz));  // mm
+    const double radius = pT / (0.299792458e-3 * std::abs(m_bz)); // mm
     const double charge = track.charge();
     // centre of the circle: rotate the transverse direction by -90 deg for positive charge in Bz > 0
     const Acts::Vector2 t = Acts::Vector2(dir.x(), dir.y()).normalized();
@@ -716,7 +738,7 @@ private:
     };
     addCylinders(m_passiveCylinders);
     if (withBulkCylinders) {
-      addCylinders(m_bulkCylinders);  // wire-tracker bulk, which in the combined fit is on the wires
+      addCylinders(m_bulkCylinders); // wire-tracker bulk, which in the combined fit is on the wires
     }
     std::sort(sequence.begin(), sequence.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<const Acts::Surface*> surfaces;
@@ -874,7 +896,7 @@ private:
     const double cotTheta = 1. / std::tan(perigee.parameters()[Acts::eBoundTheta]);
     const double z0 = perigee.position(m_gctx).z();
 
-    std::map<std::uint64_t, std::pair<double, Measurement>> best;  // sensor -> (chi2, measurement)
+    std::map<std::uint64_t, std::pair<double, Measurement>> best; // sensor -> (chi2, measurement)
     for (const auto& hit : candidates) {
       const Acts::Vector3 pos = toActs(hit.getPosition());
       const double radius = pos.head<2>().norm();
@@ -900,8 +922,8 @@ private:
       Acts::SquareMatrix2 cov = prediction->first.covariance()->topLeftCorner<2, 2>() + m.covariance;
       cov += std::pow(m_siliconExtraSigma.value(), 2) * Acts::SquareMatrix2::Identity();
       const double chi2 = residual.dot(cov.inverse() * residual);
-      verbose() << "Silicon candidate at r = " << radius << " z = " << pos.z() << ": residual (" << residual[0]
-                << ", " << residual[1] << ") mm, chi2 = " << chi2 << endmsg;
+      verbose() << "Silicon candidate at r = " << radius << " z = " << pos.z() << ": residual (" << residual[0] << ", "
+                << residual[1] << ") mm, chi2 = " << chi2 << endmsg;
       if (chi2 > m_siliconChi2Cut) {
         continue;
       }
@@ -971,7 +993,7 @@ private:
     state.location = location;
     const auto& p = params.parameters();
     const double phi = p[Acts::eBoundPhi], theta = p[Acts::eBoundTheta], qOverP = p[Acts::eBoundQOverP] * 1_GeV;
-    const double c = 0.299792458e-3 * m_bz;  // omega = c * (q/p) / sin(theta)
+    const double c = 0.299792458e-3 * m_bz; // omega = c * (q/p) / sin(theta)
 
     // perigee parameters w.r.t. the origin for AtIP, reference point = parameter position otherwise
     Acts::Vector3 ref = Acts::Vector3::Zero();
@@ -1021,13 +1043,13 @@ private:
       this, "AssociationExtraSigma_mm", 0.3,
       "Uncertainty added to the prediction for the association (material not on the propagation path) [mm]"};
   Gaudi::Property<double> m_anchorGap{this, "AnchorGap_mm", 5.,
-                                     "Minimum radial distance between the starting track state and a wire [mm]"};
+                                      "Minimum radial distance between the starting track state and a wire [mm]"};
   Gaudi::Property<double> m_ambiguityNSigma{this, "AmbiguityNSigma", 2.,
-                                           "Side undecided if |d_pred| < AmbiguityNSigma * sigma(d_pred)"};
+                                            "Side undecided if |d_pred| < AmbiguityNSigma * sigma(d_pred)"};
   Gaudi::Property<double> m_bulkXOverX0PerMm{this, "BulkXOverX0PerMm", 1.5e-6,
                                              "x/X0 per mm of the wire-tracker bulk for the sequential filter"};
   Gaudi::Property<double> m_wireLayerXOverX0{this, "WireLayerXOverX0", 0.,
-                                            "Bulk x/X0 of the wire tracker per measured layer at normal incidence"};
+                                             "Bulk x/X0 of the wire tracker per measured layer at normal incidence"};
   Gaudi::Property<double> m_roadWidth{this, "RoadWidth_mm", 50., "Pre-selection road in the transverse plane [mm]"};
   Gaudi::Property<double> m_strawRadius{this, "StrawRadius_mm", 25., "Bound of the straw surfaces [mm]"};
   Gaudi::Property<double> m_wireHalfLength{this, "WireHalfLength_mm", 3000.,
@@ -1049,17 +1071,22 @@ private:
   Gaudi::Property<double> m_siliconExtraSigma{
       this, "SiliconExtraSigma_mm", 0.01,
       "Uncertainty added to the silicon prediction (material not on the propagation path) [mm]"};
-  Gaudi::Property<int> m_actsLogLevel{this, "ActsLogLevel", 3, "ACTS log level of the fitter (0 = VERBOSE ... 3 = WARNING)"};
+  Gaudi::Property<int> m_actsLogLevel{this, "ActsLogLevel", 3,
+                                      "ACTS log level of the fitter (0 = VERBOSE ... 3 = WARNING)"};
   Gaudi::Property<std::string> m_particleHypothesis{this, "ParticleHypothesis", "muon",
                                                     "Mass hypothesis of the fits: muon, pion, kaon, proton, electron"};
   Gaudi::Property<bool> m_multipleScattering{this, "MultipleScattering", true, ""};
   Gaudi::Property<bool> m_energyLoss{this, "EnergyLoss", true, ""};
   Gaudi::Property<std::vector<int>> m_moduleXOverX0Systems{
-      this, "ModuleXOverX0Systems", {}, "System IDs whose measurement planes get ModuleXOverX0 instead of the DD4hep value"};
+      this,
+      "ModuleXOverX0Systems",
+      {},
+      "System IDs whose measurement planes get ModuleXOverX0 instead of the DD4hep value"};
   Gaudi::Property<std::vector<double>> m_moduleXOverX0{this, "ModuleXOverX0", {}, "x/X0 of one module side"};
   Gaudi::Property<double> m_siliconXOverX0{this, "SiliconXOverX0", 0.001,
                                            "x/X0 of a silicon layer if not found in the DD4hep surfaces"};
-  Gaudi::Property<std::vector<double>> m_passiveRadii{this, "PassiveRadii", {}, "Passive material cylinders: radii [mm]"};
+  Gaudi::Property<std::vector<double>> m_passiveRadii{
+      this, "PassiveRadii", {}, "Passive material cylinders: radii [mm]"};
   Gaudi::Property<std::vector<double>> m_passiveHalfLengths{this, "PassiveHalfLengths", {}, "half lengths [mm]"};
   Gaudi::Property<std::vector<double>> m_passiveXOverX0{this, "PassiveXOverX0", {}, "x/X0 at normal incidence"};
   Gaudi::Property<std::vector<double>> m_bulkRadii{

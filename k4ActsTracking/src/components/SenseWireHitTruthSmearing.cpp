@@ -1,3 +1,25 @@
+/*
+ * Copyright (c) 2014-2024 Key4hep-Project.
+ *
+ * This file is part of Key4hep.
+ * See https://key4hep.github.io/key4hep-doc/ for further info.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Original ALLEGROTracking implementation by Oliver Kortner and Julia Okfen
+// (Max Planck Institute for Physics), 6 December 2026. See examples/allegro/README.md.
+
 // Replaces the drift radius of SenseWireHits by the true distance of closest
 // approach of the particle trajectory to the sense wire, smeared with a Gaussian.
 //
@@ -48,14 +70,14 @@ double lineDistance(const Eigen::Vector3d& p1, const Eigen::Vector3d& d1, const 
                     const Eigen::Vector3d& d2) {
   const Eigen::Vector3d n = d1.cross(d2);
   const double nNorm = n.norm();
-  if (nNorm < 1e-12) {  // parallel lines
+  if (nNorm < 1e-12) { // parallel lines
     const Eigen::Vector3d v = p2 - p1;
     return (v - v.dot(d1) * d1).norm();
   }
   return std::abs((p2 - p1).dot(n)) / nNorm;
 }
 
-}  // namespace
+} // namespace
 
 using HitColl = edm4hep::SenseWireHitCollection;
 using LinkColl = edm4hep::TrackerHitSimTrackerHitLinkCollection;
@@ -64,11 +86,11 @@ using HeaderColl = edm4hep::EventHeaderCollection;
 struct SenseWireHitTruthSmearing final
     : k4FWCore::MultiTransformer<std::tuple<HitColl, LinkColl>(const HitColl&, const LinkColl&, const HeaderColl&)> {
   SenseWireHitTruthSmearing(const std::string& name, ISvcLocator* svcLoc)
-      : MultiTransformer(name, svcLoc,
-                         {KeyValues("InputHits", {"DCHDigis"}), KeyValues("InputLinks", {"DCHDigisSimLinks"}),
-                          KeyValues("HeaderName", {"EventHeader"})},
-                         {KeyValues("OutputHits", {"DCHTruthDigis"}),
-                          KeyValues("OutputLinks", {"DCHTruthDigisSimLinks"})}) {}
+      : MultiTransformer(
+            name, svcLoc,
+            {KeyValues("InputHits", {"DCHDigis"}), KeyValues("InputLinks", {"DCHDigisSimLinks"}),
+             KeyValues("HeaderName", {"EventHeader"})},
+            {KeyValues("OutputHits", {"DCHTruthDigis"}), KeyValues("OutputLinks", {"DCHTruthDigisSimLinks"})}) {}
 
   std::tuple<HitColl, LinkColl> operator()(const HitColl& hits, const LinkColl& links,
                                            const HeaderColl& headers) const override {
