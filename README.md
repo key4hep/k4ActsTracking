@@ -14,8 +14,8 @@ and truth matching) usable from `k4run` option files.
 
 ## Dependencies
 
-* [ACTS](https://github.com/acts-project/acts) >= v50.0.0 (`Core`,
-  `PluginDD4hep`, `PluginJson`, `PluginRoot`)
+* [ACTS](https://github.com/acts-project/acts) v50.0.0 or later, or a recent build
+  from `main` (`Core`, `PluginDD4hep`, `PluginEDM4hep`, `PluginJson`, `PluginRoot`)
 * [DD4hep](https://github.com/AIDASoft/DD4hep) (`DDCore`, `DDRec`)
 * [EDM4hep](https://github.com/key4hep/EDM4hep)
 * [k4FWCore](https://github.com/key4hep/k4FWCore)
