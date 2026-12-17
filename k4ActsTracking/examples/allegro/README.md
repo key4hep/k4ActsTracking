@@ -35,7 +35,17 @@ deterministic annealing filter (DAF).
 Follow the [build and environment instructions](../../../README.md#building).
 The example also uses k4geo, ddsim, k4RecTracker (`WireTrackerDigi_v01`)
 and k4Reco (`ConformalTracking` and `conformal_tracking_utils`).
-Run from the repository root. Keep the low-energy gas hits with `edep0`.
+Run from the repository root. For nightlies that install the Gaudi component
+database under `lib/gaudi-plugins`, also expose the local plugins and Python
+configuration before running `k4run`.
+
+```sh
+export GAUDI_PLUGIN_PATH="$PWD/install/lib/gaudi-plugins:$GAUDI_PLUGIN_PATH"
+pyver=$(python -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+export PYTHONPATH="$PWD/install/lib/python$pyver/site-packages:$PYTHONPATH"
+```
+
+Keep the low-energy gas hits with `edep0`.
 
 ```sh
 opts=k4ActsTracking/examples/allegro

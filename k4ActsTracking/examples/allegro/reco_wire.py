@@ -93,7 +93,7 @@ parser.add_argument(
     type=float,
     default=0.0100,
     help="STT material per track at eta = 0 (walls, wires, gas, air); 12 um Mylar walls: 0.0100, "
-    "8 um: 0.0077 (Mylar 0.70 % -> 0.47 %, g4MaterialScan)",
+    "8 um: 0.0077 (Mylar 0.70 %% -> 0.47 %%, g4MaterialScan)",
 )
 parser.add_argument(
     "--particle",
