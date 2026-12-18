@@ -33,8 +33,8 @@ from Gaudi.Configurables import (
     GeoSvc,
     GreedyAmbiguityResolutionAlg,
     SplitTrackRemovalAlg,
-    UnusedHitsAlg,
     TelescopeCKFTrackingAlg,
+    UnusedHitsAlg,
 )
 from k4FWCore.parseArgs import parser
 
