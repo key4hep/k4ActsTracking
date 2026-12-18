@@ -81,7 +81,6 @@
 #include <memory>
 #include <mutex>
 #include <numbers>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
